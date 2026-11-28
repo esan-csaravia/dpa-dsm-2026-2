@@ -1,0 +1,50 @@
+{
+  "indexes": [
+    { "collectionGroup": "mensualidades", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "jugadorUid", "order": "ASCENDING" }, { "fieldPath": "periodo", "order": "DESCENDING" }
+    ] },
+    { "collectionGroup": "avisosInternos", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "academiaId", "order": "ASCENDING" }, { "fieldPath": "equipoId", "order": "ASCENDING" }, { "fieldPath": "recibidoEn", "order": "DESCENDING" }
+    ] },
+    { "collectionGroup": "reportes", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "estado", "order": "ASCENDING" }, { "fieldPath": "creadoEn", "order": "DESCENDING" }
+    ] },
+    { "collectionGroup": "anuncios", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "equipoId", "order": "ASCENDING" }, { "fieldPath": "creadoEn", "order": "DESCENDING" }
+    ] },
+    { "collectionGroup": "avisosPruebas", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "estado", "order": "ASCENDING" }, { "fieldPath": "veracidadAceptada", "order": "ASCENDING" }, { "fieldPath": "venceEn", "order": "ASCENDING" }
+    ] },
+    { "collectionGroup": "avisosPruebas", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "estado", "order": "ASCENDING" }, { "fieldPath": "veracidadAceptada", "order": "ASCENDING" }, { "fieldPath": "categoria", "order": "ASCENDING" }, { "fieldPath": "posiciones", "arrayConfig": "CONTAINS" }, { "fieldPath": "zona", "order": "ASCENDING" }, { "fieldPath": "venceEn", "order": "ASCENDING" }
+    ] },
+    { "collectionGroup": "partidos", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "estado", "order": "ASCENDING" }, { "fieldPath": "fecha", "order": "DESCENDING" }
+    ] }
+  ],
+  "fieldOverrides": [
+    { "collectionGroup": "membresiasEquipo", "fieldPath": "jugadorUid", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION" },
+      { "order": "DESCENDING", "queryScope": "COLLECTION" },
+      { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "solicitudesDemo", "fieldPath": "jugadorUid", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION" },
+      { "order": "DESCENDING", "queryScope": "COLLECTION" },
+      { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "asignacionesEntrenador", "fieldPath": "entrenadorUid", "indexes": [
+      { "order": "ASCENDING", "queryScope": "COLLECTION" },
+      { "order": "DESCENDING", "queryScope": "COLLECTION" },
+      { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
+      { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+    ] },
+    { "collectionGroup": "dispositivos", "fieldPath": "token", "indexes": [] },
+    { "collectionGroup": "resumenesIA", "fieldPath": "textoOriginal", "indexes": [] },
+    { "collectionGroup": "resumenesIA", "fieldPath": "textoAprobado", "indexes": [] },
+    { "collectionGroup": "publicaciones", "fieldPath": "texto", "indexes": [] },
+    { "collectionGroup": "comentarios", "fieldPath": "texto", "indexes": [] }
+  ]
+}
