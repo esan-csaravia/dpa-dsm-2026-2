@@ -33,6 +33,7 @@ script_base.md
 SportPro_User_Story.md
 google-services.json
 USUARIOS-PRUEBA.md
+usuarios0prueba.md
 nvidia.properties
 
 # Secrets: tokens, API keys and credentials (never commit)
@@ -52,3 +53,4 @@ service-account*.json
 *-adminsdk-*.json
 firebase/firestore-uid-map.json
 payload.json
+*.md

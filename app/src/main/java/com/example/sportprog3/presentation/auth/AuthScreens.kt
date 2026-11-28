@@ -2,6 +2,8 @@ package com.example.sportprog3.presentation.auth
 
 import android.util.Patterns
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -28,12 +32,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.sportprog3.presentation.components.Avatar
+import androidx.compose.ui.unit.sp
 import com.example.sportprog3.presentation.components.Body
 import com.example.sportprog3.presentation.components.MockCard
 import com.example.sportprog3.presentation.components.Notice
@@ -41,6 +46,8 @@ import com.example.sportprog3.presentation.components.PrimaryAction
 import com.example.sportprog3.presentation.components.SecondaryAction
 import com.example.sportprog3.presentation.components.ScreenFrame
 import com.example.sportprog3.ui.theme.Forest
+import com.example.sportprog3.ui.theme.ForestDeep
+import com.example.sportprog3.ui.theme.Lime
 import com.example.sportprog3.ui.theme.Ink
 import com.example.sportprog3.ui.theme.Line
 import com.example.sportprog3.ui.theme.Muted
@@ -49,10 +56,48 @@ import com.example.sportprog3.ui.theme.Rose
 import kotlinx.coroutines.launch
 
 @Composable
+private fun AuthHero(isLogin: Boolean) {
+    val shape = RoundedCornerShape(28.dp)
+    Box(
+        modifier = Modifier.fillMaxWidth().background(
+            brush = Brush.linearGradient(listOf(ForestDeep, Forest, Pitch)),
+            shape = shape
+        )
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawCircle(color = Color.White.copy(alpha = .05f), radius = size.width * .42f,
+                center = androidx.compose.ui.geometry.Offset(size.width * .98f, size.height * .2f))
+            drawCircle(color = Lime.copy(alpha = .08f), radius = size.width * .28f,
+                center = androidx.compose.ui.geometry.Offset(size.width * .91f, size.height * .85f))
+        }
+        Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(color = Lime, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(44.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("SP", color = ForestDeep, fontWeight = FontWeight.Black)
+                    }
+                }
+                Column {
+                    Text("SPORTPRO", color = Color.White, fontWeight = FontWeight.Black,
+                        style = MaterialTheme.typography.titleMedium, letterSpacing = 1.4.sp)
+                    Text("TU ACADEMIA, EN EQUIPO", color = Lime, style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 1.sp)
+                }
+            }
+            Text(if (isLogin) "Cada partido\nempieza aquí." else "Tu equipo te\nestá esperando.",
+                color = Color.White, style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Black)
+            Text("Planteles, encuentros y todo lo que mueve a tu equipo.",
+                color = Color.White.copy(alpha = .84f), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
 fun AuthScreens(
     screen: Int,
     onNavigate: (Int) -> Unit,
-    onLoginSuccess: (role: String, name: String) -> Unit = { _, _ -> }
+    onLoginSuccess: (role: String, name: String, mode: SessionMode) -> Unit = { _, _, _ -> }
 ) {
     val coroutineScope = rememberCoroutineScope()
 
@@ -81,40 +126,38 @@ fun AuthScreens(
     var loginPasswordError by remember { mutableStateOf<String?>(null) }
     var isLoginLoading by remember { mutableStateOf(false) }
     var loginGeneralError by remember { mutableStateOf<String?>(null) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var resetEmail by remember { mutableStateOf("") }
+    var resetEmailError by remember { mutableStateOf<String?>(null) }
+    var resetLoading by remember { mutableStateOf(false) }
+    var resetSuccessMessage by remember { mutableStateOf<String?>(null) }
 
     var registrationSuccessMessage by remember { mutableStateOf<String?>(null) }
 
     ScreenFrame {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = 16.dp),
+            modifier = Modifier.fillMaxSize().statusBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Avatar("SP", modifier = Modifier.padding(top = 8.dp))
-
-            Text(
-                text = "SportPro G3",
-                style = MaterialTheme.typography.headlineMedium,
-                color = Forest,
-                fontWeight = FontWeight.Black
-            )
-
-            Body("Tu equipo. Tu juego. Un solo lugar.")
+            AuthHero(screen == 1)
 
             if (screen == 1 && registrationSuccessMessage != null) {
                 Notice(registrationSuccessMessage!!, warning = false)
+            }
+            if (screen == 1 && resetSuccessMessage != null) {
+                Notice(resetSuccessMessage!!, warning = false)
             }
 
             MockCard {
                 if (screen == 1) {
                     Text(
-                        "Iniciar sesión",
-                        style = MaterialTheme.typography.titleMedium,
+                        "Bienvenido de vuelta",
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Ink
                     )
+                    Body("Ingresa para continuar con tu equipo.")
 
                     AuthTextField(
                         value = loginEmail,
@@ -147,13 +190,16 @@ fun AuthScreens(
                     }
 
                     PrimaryAction(
-                        text = if (isLoginLoading) "Iniciando sesión..." else "Ingresar",
+                        text = if (isLoginLoading) "Iniciando sesión..." else "Entrar a SportPro",
                         enabled = !isLoginLoading,
                         onClick = {
                             if (isLoginLoading) return@PrimaryAction
                             var valid = true
                             if (loginEmail.isBlank()) {
                                 loginEmailError = "El correo es obligatorio."
+                                valid = false
+                            } else if (!Patterns.EMAIL_ADDRESS.matcher(loginEmail.trim()).matches()) {
+                                loginEmailError = "Ingresa un correo electrónico válido."
                                 valid = false
                             }
                             if (loginPassword.isBlank()) {
@@ -168,7 +214,7 @@ fun AuthScreens(
                                     when (val result = AuthRepository.loginUser(loginEmail, loginPassword)) {
                                         is LoginResult.Success -> {
                                             isLoginLoading = false
-                                            onLoginSuccess(result.role, result.name)
+                                            onLoginSuccess(result.role, result.name, result.mode)
                                         }
                                         is LoginResult.Error -> {
                                             isLoginLoading = false
@@ -179,6 +225,15 @@ fun AuthScreens(
                             }
                         }
                     )
+
+                    TextButton(onClick = {
+                        resetEmail = loginEmail
+                        resetEmailError = null
+                        resetSuccessMessage = null
+                        showResetDialog = true
+                    }) {
+                        Text("Olvidé mi contraseña", color = Forest, fontWeight = FontWeight.Bold)
+                    }
 
                     SecondaryAction(
                         "¿Primera vez en SportPro? Crear cuenta",
@@ -375,6 +430,57 @@ fun AuthScreens(
                 else "Tus datos se usan solo para administrar tu experiencia deportiva."
             )
         }
+    }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!resetLoading) showResetDialog = false
+            },
+            title = { Text("Recuperar contraseña") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Body("Ingresa tu correo para solicitar un enlace de restablecimiento.")
+                    AuthTextField(
+                        value = resetEmail,
+                        onValueChange = {
+                            resetEmail = it
+                            resetEmailError = null
+                        },
+                        label = "Correo electrónico",
+                        keyboardType = KeyboardType.Email,
+                        errorMessage = resetEmailError
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !resetLoading,
+                    onClick = {
+                        if (!Patterns.EMAIL_ADDRESS.matcher(resetEmail.trim()).matches()) {
+                            resetEmailError = "Ingresa un correo electrónico válido."
+                        } else {
+                            resetLoading = true
+                            coroutineScope.launch {
+                                when (val result = AuthRepository.sendPasswordReset(resetEmail)) {
+                                    PasswordResetResult.Success -> {
+                                        showResetDialog = false
+                                        resetSuccessMessage = "Si existe una cuenta con ese correo, recibirás instrucciones para recuperar tu contraseña."
+                                    }
+                                    is PasswordResetResult.Error -> resetEmailError = result.message
+                                }
+                                resetLoading = false
+                            }
+                        }
+                    }
+                ) { Text(if (resetLoading) "Enviando..." else "Enviar") }
+            },
+            dismissButton = {
+                TextButton(enabled = !resetLoading, onClick = { showResetDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 
     if (showPasswordDialog) {

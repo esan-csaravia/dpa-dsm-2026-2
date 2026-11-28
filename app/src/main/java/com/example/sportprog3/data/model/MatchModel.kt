@@ -38,3 +38,6 @@ data class PlayerModel(
     val numero: Int = 0,
     val equipoId: String = ""
 )
+
+fun MatchEventModel.isGoalFor(executionId: String, teamId: String): Boolean =
+    !anulado && ejecucionId == executionId && equipoId == teamId && tipo.equals("Gol", ignoreCase = true)
