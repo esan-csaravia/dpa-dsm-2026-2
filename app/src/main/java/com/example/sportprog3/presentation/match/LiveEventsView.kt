@@ -108,7 +108,7 @@ fun LiveEventsView(context: MatchContext) {
         })
     }
     if (archived) Notice("Historial conservado: solo lectura. Sus goles no cuentan en la ejecucion actual.")
-    message.takeIf(String::isNotBlank)?.let { Body(it, if (isMatchError(it)) Rose else Forest) }
+    message.takeIf(String::isNotBlank)?.let { Notice(it, warning = isMatchError(it)) }
     MockCard {
         if (visibleEvents.isEmpty()) {
             Body("Aún no hay eventos. Se mostrarán aquí en cuanto se registren desde el partido en vivo.")
@@ -139,7 +139,7 @@ fun LiveEventsView(context: MatchContext) {
             awayTeamId = awayTeamId,
             awayTeamName = awayTeamName,
             onDismiss = { editing = null },
-            onSave = { minuto, equipoId, jugador, observaciones ->
+            onSave = { minuto, equipoId, jugadorId, jugadorNombre, observaciones ->
                 editing = null
                 message = "Guardando cambios…"
                 scope.launch {
@@ -148,8 +148,8 @@ fun LiveEventsView(context: MatchContext) {
                         eventoId = event.eventoId,
                         minuto = minuto,
                         equipoId = equipoId,
-                        jugadorId = jugador?.jugadorId.orEmpty(),
-                        jugadorNombre = jugador?.let { "#${it.numero} ${it.nombre}" }.orEmpty(),
+                        jugadorId = jugadorId,
+                        jugadorNombre = jugadorNombre,
                         observaciones = observaciones,
                         academiaId = context.academiaId,
                         equipoContextoId = context.equipoId
@@ -171,7 +171,7 @@ private fun EditEventDialog(
     awayTeamId: String,
     awayTeamName: String,
     onDismiss: () -> Unit,
-    onSave: (minuto: Int, equipoId: String, jugador: PlayerModel?, observaciones: String) -> Unit
+    onSave: (minuto: Int, equipoId: String, jugadorId: String, jugadorNombre: String, observaciones: String) -> Unit
 ) {
     var minuteInput by remember(event.eventoId) { mutableStateOf(event.minuto.toString()) }
     var teamId by remember(event.eventoId) { mutableStateOf(event.equipoId.ifBlank { homeTeamId }) }
@@ -182,6 +182,8 @@ private fun EditEventDialog(
     val minuteValid = minute != null && minute in 0..130
     val teamPlayers = players.filter { it.equipoId == teamId }
     val selectedPlayer = teamPlayers.firstOrNull { it.jugadorId == playerId }
+    val preserveOriginal = playerId.isNotBlank() && selectedPlayer == null &&
+        playerId == event.jugadorId && teamId == event.equipoId
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -203,18 +205,22 @@ private fun EditEventDialog(
                 Text("Equipo", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { teamId = homeTeamId },
+                        onClick = { teamId = homeTeamId; playerId = "" },
                         enabled = teamId != homeTeamId,
                         modifier = Modifier.weight(1f)
                     ) { Text(homeTeamName) }
                     Button(
-                        onClick = { teamId = awayTeamId },
+                        onClick = { teamId = awayTeamId; playerId = "" },
                         enabled = teamId != awayTeamId,
                         modifier = Modifier.weight(1f)
                     ) { Text(awayTeamName) }
                 }
                 Text("Jugador", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                PlayerOption("Sin jugador", selected = selectedPlayer == null) { playerId = "" }
+                PlayerOption("Sin jugador", selected = playerId.isBlank()) { playerId = "" }
+                if (preserveOriginal) {
+                    PlayerOption("${event.jugadorNombre.ifBlank { "Jugador original" }} · registro anterior",
+                        selected = true) { playerId = event.jugadorId }
+                }
                 teamPlayers.forEach { player ->
                     PlayerOption("#${player.numero} · ${player.nombre}", selected = player.jugadorId == playerId) {
                         playerId = player.jugadorId
@@ -231,7 +237,15 @@ private fun EditEventDialog(
         confirmButton = {
             TextButton(
                 enabled = minuteValid,
-                onClick = { onSave(minute ?: event.minuto, teamId, selectedPlayer, notes.trim()) }
+                onClick = {
+                    onSave(
+                        minute ?: event.minuto, teamId,
+                        selectedPlayer?.jugadorId ?: if (preserveOriginal) event.jugadorId else "",
+                        selectedPlayer?.let { "#${it.numero} ${it.nombre}" }
+                            ?: if (preserveOriginal) event.jugadorNombre else "",
+                        notes.trim()
+                    )
+                }
             ) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
