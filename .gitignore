@@ -54,3 +54,5 @@ service-account*.json
 firebase/firestore-uid-map.json
 payload.json
 *.md
+!README.md
+!readme.md

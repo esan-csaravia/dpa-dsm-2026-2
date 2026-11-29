@@ -7,8 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -165,6 +169,7 @@ fun TrainingScreens(screen: Int, onNavigate: (Int) -> Unit = {}) {
 // SE CONSERVA LA PANTALLA DEL COMPAÑERO
 // =====================================================
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TrainingPlan(
     onNavigate: (Int) -> Unit,
@@ -174,6 +179,7 @@ private fun TrainingPlan(
     var selectedSessionId by remember { mutableStateOf("") }
     var formKey by remember { mutableIntStateOf(0) }
     var selectedTeamId by remember { mutableStateOf("") }
+    var expandedTeamDropdown by remember { mutableStateOf(false) }
     var showSessionPicker by remember { mutableStateOf(false) }
     var showTeamPicker by remember { mutableStateOf(false) }
     var showLibrary by remember { mutableStateOf(false) }
@@ -269,11 +275,34 @@ private fun TrainingPlan(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        TextButton(
-            onClick = { showTeamPicker = true },
-            enabled = directory.teams.isNotEmpty()
+        ExposedDropdownMenuBox(
+            expanded = expandedTeamDropdown,
+            onExpandedChange = { if (!saving && directory.teams.isNotEmpty()) expandedTeamDropdown = it }
         ) {
-            Text("Categoría: ${selectedTeam?.name ?: "Seleccionar categoría"}")
+            OutlinedTextField(
+                value = selectedTeam?.name ?: if (directory.teams.isEmpty()) "Cargando categorías…" else "Selecciona una categoría",
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Categoría / Equipo del entrenamiento") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expandedTeamDropdown) },
+                modifier = Modifier.menuAnchor().fillMaxWidth(),
+                enabled = !saving && directory.teams.isNotEmpty(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            ExposedDropdownMenu(
+                expanded = expandedTeamDropdown,
+                onDismissRequest = { expandedTeamDropdown = false }
+            ) {
+                directory.teams.forEach { team ->
+                    DropdownMenuItem(
+                        text = { Text(team.name, fontWeight = FontWeight.Bold) },
+                        onClick = {
+                            selectedTeamId = team.id
+                            expandedTeamDropdown = false
+                        }
+                    )
+                }
+            }
         }
         OutlinedTextField(
             value = field,
@@ -349,27 +378,32 @@ private fun TrainingPlan(
         }
     }
 
-    saveMessage?.let { Body(it, if (it.startsWith("No se pudo")) Rose else Forest) }
+    saveMessage?.let { Notice(it, warning = it.startsWith("No se pudo")) }
     PrimaryAction(
         text = if (saving) "Guardando sesión…" else "Guardar sesión",
-        enabled = directory.canManage && directory.academyId.isNotBlank() &&
-            selectedTeam != null && !saving,
+        enabled = directory.canManage && !saving,
         onClick = {
             val totalMinutes = duration.toIntOrNull()
-            if (totalMinutes == null || totalMinutes <= 0) {
-                saveMessage = "No se pudo guardar: ingresa una duración total válida."
+            if (selectedTeam == null) {
+                saveMessage = "No se pudo guardar: Selecciona la categoría o equipo de esta sesión."
+            } else if (date.isBlank()) {
+                saveMessage = "No se pudo guardar: Ingresa la fecha de la sesión (AAAA-MM-DD)."
+            } else if (time.isBlank()) {
+                saveMessage = "No se pudo guardar: Ingresa la hora de la sesión."
+            } else if (totalMinutes == null || totalMinutes <= 0) {
+                saveMessage = "No se pudo guardar: Ingresa una duración total válida en minutos."
             } else {
                 saving = true
-                saveMessage = "Guardando cambios…"
+                saveMessage = "Guardando cambios en Firestore…"
                 val draft = TrainingSession(
                     id = selectedSessionId,
-                    date = date,
-                    time = time,
-                    teamId = selectedTeam?.id.orEmpty(),
-                    teamName = selectedTeam?.name.orEmpty(),
-                    field = field,
+                    date = date.trim(),
+                    time = time.trim(),
+                    teamId = selectedTeam.id,
+                    teamName = selectedTeam.name,
+                    field = field.trim().ifBlank { "Cancha principal" },
                     durationMinutes = totalMinutes,
-                    objective = objective,
+                    objective = objective.trim(),
                     exercises = exercises.toList()
                 )
                 scope.launch {
@@ -378,7 +412,7 @@ private fun TrainingPlan(
                     if (result.isSuccess) {
                         val saved = draft.copy(id = result.getOrThrow())
                         selectedSessionId = saved.id
-                        saveMessage = "Sesión guardada correctamente."
+                        saveMessage = "¡Sesión guardada en Firestore correctamente!"
                         onSessionSelected(saved)
                     } else {
                         saveMessage = "No se pudo guardar: ${
