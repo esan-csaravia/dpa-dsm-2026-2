@@ -83,9 +83,23 @@ object TrainingRepository {
                     return@addSnapshotListener
                 }
 
-                val academyId = user.getString("academiaId").orEmpty().trim().ifBlank { FirebaseMatchManager.DEMO_ACADEMY_ID }
+                val academyId = user.getString("academiaId").orEmpty().trim()
                 val role = user.getString("rol").orEmpty().trim()
                 val canManage = role.equals("Entrenador", ignoreCase = true) || role.equals("Administrador", ignoreCase = true)
+
+                if (academyId.isBlank()) {
+                    clearAcademyListeners()
+                    state = state.copy(
+                        academyId = "",
+                        academyName = "",
+                        canManage = canManage,
+                        teams = emptyList(),
+                        sessions = emptyList(),
+                        library = emptyList()
+                    )
+                    emit("Tu usuario todavía no está asociado a una academia.", false)
+                    return@addSnapshotListener
+                }
 
                 if (academyId == state.academyId && sessionsListener != null) {
                     state = state.copy(canManage = canManage)
@@ -262,7 +276,7 @@ object TrainingRepository {
     private suspend fun requireAcademyId(uid: String): String {
         val academyId = firestore.collection("usuarios").document(uid).get().await()
             .getString("academiaId").orEmpty().trim()
-            .ifBlank { FirebaseMatchManager.DEMO_ACADEMY_ID }
+        check(academyId.isNotBlank()) { "Tu usuario todavía no está asociado a una academia." }
         return academyId
     }
 
