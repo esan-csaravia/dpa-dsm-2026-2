@@ -7,45 +7,18 @@ import org.junit.Test
 
 class AttendanceMergeTest {
 
-    data class AttendanceDoc(
-        val docId: String,
-        val jugadorId: String?,
-        val estado: String
-    )
-
-    private fun mergeAttendanceRecords(
-        legacyRecords: List<AttendanceDoc>,
-        canonicalRecords: List<AttendanceDoc>,
-        rosterPlayerIds: List<String>
-    ): Map<String, String> {
-        val result = rosterPlayerIds.associateWith { "Presente" }.toMutableMap()
-
-        // 1. Process legacy records first
-        legacyRecords.forEach { doc ->
-            if (doc.estado.isNotBlank()) {
-                if (doc.docId in result) result[doc.docId] = doc.estado
-                if (doc.jugadorId != null && doc.jugadorId in result) result[doc.jugadorId] = doc.estado
-            }
-        }
-
-        // 2. Process canonical records second (takes precedence over legacy)
-        canonicalRecords.forEach { doc ->
-            if (doc.estado.isNotBlank()) {
-                if (doc.docId in result) result[doc.docId] = doc.estado
-                if (doc.jugadorId != null && doc.jugadorId in result) result[doc.jugadorId] = doc.estado
-            }
-        }
-
-        return result
-    }
-
     @Test
     fun canonicalRecordsOverrideLegacyRecords() {
         val roster = listOf("p1", "p2", "p3")
-        val legacy = listOf(AttendanceDoc("p1", "p1", "Ausente"), AttendanceDoc("p2", "p2", "Tarde"))
-        val canonical = listOf(AttendanceDoc("p1", "p1", "Presente")) // Overrides legacy Ausente for p1
+        val legacy = listOf(
+            AttendanceRecord(docId = "p1", jugadorId = "p1", estado = "Ausente"),
+            AttendanceRecord(docId = "p2", jugadorId = "p2", estado = "Tarde")
+        )
+        val canonical = listOf(
+            AttendanceRecord(docId = "p1", jugadorId = "p1", estado = "Presente")
+        )
 
-        val merged = mergeAttendanceRecords(legacy, canonical, roster)
+        val merged = AttendanceRules.mergeAttendance(roster, legacy, canonical)
 
         assertEquals("Presente", merged["p1"])
         assertEquals("Tarde", merged["p2"])
@@ -55,23 +28,95 @@ class AttendanceMergeTest {
     @Test
     fun emptyRosterProducesEmptyAttendanceMap() {
         val roster = emptyList<String>()
-        val legacy = listOf(AttendanceDoc("p1", "p1", "Ausente"))
-        val canonical = listOf(AttendanceDoc("p1", "p1", "Presente"))
+        val legacy = listOf(AttendanceRecord(docId = "p1", jugadorId = "p1", estado = "Ausente"))
+        val canonical = listOf(AttendanceRecord(docId = "p1", jugadorId = "p1", estado = "Presente"))
 
-        val merged = mergeAttendanceRecords(legacy, canonical, roster)
+        val merged = AttendanceRules.mergeAttendance(roster, legacy, canonical)
 
         assertTrue(merged.isEmpty())
     }
 
     @Test
-    fun unassignedAcademyBlocksSaving() {
-        fun isSaveEnabled(academyId: String, loadError: String?, activeSession: Boolean, saving: Boolean, loading: Boolean, count: Int): Boolean {
-            return activeSession && !saving && !loading && loadError == null && academyId.isNotBlank() && count > 0
-        }
+    fun unassignedAcademyOrUnauthenticatedUserBlocksSaving() {
+        val canSaveUnassigned = AttendanceRules.isSaveEligible(
+            authenticatedUserId = "user-123",
+            academyId = "   ",
+            selectedSessionId = "sess-1",
+            loadedSessionId = "sess-1",
+            playerCount = 5,
+            isLoading = false,
+            isSaving = false,
+            loadError = null
+        )
+        assertFalse(canSaveUnassigned)
 
-        assertFalse(isSaveEnabled(academyId = "  ", loadError = null, activeSession = true, saving = false, loading = false, count = 5))
-        assertFalse(isSaveEnabled(academyId = "academia-1", loadError = "Error", activeSession = true, saving = false, loading = false, count = 5))
-        assertFalse(isSaveEnabled(academyId = "academia-1", loadError = null, activeSession = true, saving = false, loading = false, count = 0))
-        assertTrue(isSaveEnabled(academyId = "academia-1", loadError = null, activeSession = true, saving = false, loading = false, count = 5))
+        val canSaveUnauthenticated = AttendanceRules.isSaveEligible(
+            authenticatedUserId = null,
+            academyId = "academia-1",
+            selectedSessionId = "sess-1",
+            loadedSessionId = "sess-1",
+            playerCount = 5,
+            isLoading = false,
+            isSaving = false,
+            loadError = null
+        )
+        assertFalse(canSaveUnauthenticated)
+    }
+
+    @Test
+    fun failedLoadOrEmptyRosterBlocksSaving() {
+        val canSaveFailed = AttendanceRules.isSaveEligible(
+            authenticatedUserId = "user-123",
+            academyId = "academia-1",
+            selectedSessionId = "sess-1",
+            loadedSessionId = "sess-1",
+            playerCount = 5,
+            isLoading = false,
+            isSaving = false,
+            loadError = "Error de Firestore"
+        )
+        assertFalse(canSaveFailed)
+
+        val canSaveEmptyRoster = AttendanceRules.isSaveEligible(
+            authenticatedUserId = "user-123",
+            academyId = "academia-1",
+            selectedSessionId = "sess-1",
+            loadedSessionId = "sess-1",
+            playerCount = 0,
+            isLoading = false,
+            isSaving = false,
+            loadError = null
+        )
+        assertFalse(canSaveEmptyRoster)
+    }
+
+    @Test
+    fun mismatchedLoadedAndSelectedSessionBlocksSaving() {
+        val canSaveMismatched = AttendanceRules.isSaveEligible(
+            authenticatedUserId = "user-123",
+            academyId = "academia-1",
+            selectedSessionId = "sess-2",
+            loadedSessionId = "sess-1",
+            playerCount = 5,
+            isLoading = false,
+            isSaving = false,
+            loadError = null
+        )
+        assertFalse(canSaveMismatched)
+    }
+
+    @Test
+    fun validSessionDataAllowsSaving() {
+        val canSave = AttendanceRules.isSaveEligible(
+            authenticatedUserId = "user-123",
+            academyId = "academia-1",
+            selectedSessionId = "sess-1",
+            loadedSessionId = "sess-1",
+            playerCount = 5,
+            isLoading = false,
+            isSaving = false,
+            loadError = null
+        )
+        assertTrue(canSave)
     }
 }

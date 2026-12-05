@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.sportprog3.data.remote.AttendanceRecord
+import com.example.sportprog3.data.remote.AttendanceRules
 import com.example.sportprog3.data.remote.TrainingDirectoryState
 import com.example.sportprog3.data.remote.TrainingExercise
 import com.example.sportprog3.data.remote.TrainingRepository
@@ -644,6 +646,7 @@ private fun Attendance(session: TrainingSession?) {
     var availableSessions by remember { mutableStateOf<List<TrainingSession>>(emptyList()) }
     var showSessionPicker by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var loadedSessionId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(session) {
         if (session != null) currentSession = session
@@ -672,18 +675,21 @@ private fun Attendance(session: TrainingSession?) {
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
-            // Ignored
+            // Non-fatal
         }
     }
 
     val activeSession = currentSession ?: availableSessions.firstOrNull()
 
     LaunchedEffect(activeSession, academyId) {
-        // Clear previous state immediately when session or academy changes
+        // Clear previous state immediately when session or academy changes to prevent stale results
         players = emptyList()
         attendanceState = emptyMap()
         loadError = null
+        loadedSessionId = null
 
         val user = auth.currentUser
         if (user == null) {
@@ -739,11 +745,13 @@ private fun Attendance(session: TrainingSession?) {
 
             players = loadedList
             if (loadedList.isEmpty()) {
+                loadedSessionId = sess.id
                 loading = false
                 return@LaunchedEffect
             }
 
-            val initialMap = loadedList.associate { it.id to "Presente" }.toMutableMap()
+            val legacyRecords = mutableListOf<AttendanceRecord>()
+            val canonicalRecords = mutableListOf<AttendanceRecord>()
 
             // 1. Fetch legacy "asistencia" (singular)
             try {
@@ -755,19 +763,18 @@ private fun Attendance(session: TrainingSession?) {
 
                 if (!legacySnap.isEmpty) {
                     legacySnap.documents.forEach { attDoc ->
-                        val st = attDoc.getString("estado")
-                        if (!st.isNullOrBlank()) {
-                            initialMap[attDoc.id] = st
-                            val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
-                            if (jId != null) initialMap[jId] = st
-                        }
+                        val st = attDoc.getString("estado").orEmpty()
+                        val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
+                        legacyRecords.add(AttendanceRecord(attDoc.id, jId, jId, st))
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 // Non-fatal legacy read error
             }
 
-            // 2. Fetch canonical "asistencias" (plural) taking precedence over legacy
+            // 2. Fetch canonical "asistencias" (plural) taking precedence
             val canonicalSnap = firestore.collection("academias").document(resolvedAcademy)
                 .collection("entrenamientos").document(sess.id)
                 .collection("asistencias")
@@ -776,17 +783,21 @@ private fun Attendance(session: TrainingSession?) {
 
             if (!canonicalSnap.isEmpty) {
                 canonicalSnap.documents.forEach { attDoc ->
-                    val st = attDoc.getString("estado")
-                    if (!st.isNullOrBlank()) {
-                        initialMap[attDoc.id] = st
-                        val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
-                        if (jId != null) initialMap[jId] = st
-                    }
+                    val st = attDoc.getString("estado").orEmpty()
+                    val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
+                    canonicalRecords.add(AttendanceRecord(attDoc.id, jId, jId, st))
                 }
             }
 
-            attendanceState = initialMap
+            attendanceState = AttendanceRules.mergeAttendance(
+                rosterPlayerIds = loadedList.map { it.id },
+                legacyRecords = legacyRecords,
+                canonicalRecords = canonicalRecords
+            )
+            loadedSessionId = sess.id
             loading = false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             loadError = "Error al consultar la lista de asistencia: ${e.localizedMessage ?: "error de Firestore"}"
             loading = false
@@ -867,28 +878,28 @@ private fun Attendance(session: TrainingSession?) {
 
     saveMessage?.let { Body(it, if (it.contains("error", ignoreCase = true) || it.contains("no se pudo", ignoreCase = true)) Rose else Forest) }
 
-    val canSave = activeSession != null &&
-        !saving &&
-        !loading &&
-        loadError == null &&
-        academyId.isNotBlank() &&
-        displayPlayers.isNotEmpty()
+    val canSave = AttendanceRules.isSaveEligible(
+        authenticatedUserId = auth.currentUser?.uid,
+        academyId = academyId,
+        selectedSessionId = activeSession?.id,
+        loadedSessionId = loadedSessionId,
+        playerCount = displayPlayers.size,
+        isLoading = loading,
+        isSaving = saving,
+        loadError = loadError
+    )
 
     PrimaryAction(
         text = if (saving) "Guardando asistencia…" else "Guardar asistencia",
         enabled = canSave,
         onClick = {
+            if (!canSave) {
+                saveMessage = "No se puede guardar: Verifica la sesión seleccionada y los datos cargados."
+                return@PrimaryAction
+            }
             val sess = activeSession ?: return@PrimaryAction
             val user = auth.currentUser ?: return@PrimaryAction
             val uid = user.uid
-            if (academyId.isBlank()) {
-                saveMessage = "No se pudo guardar: Tu usuario todavía no está asociado a una academia."
-                return@PrimaryAction
-            }
-            if (loadError != null || displayPlayers.isEmpty()) {
-                saveMessage = "No se puede guardar la asistencia para un equipo sin jugadores o con error de carga."
-                return@PrimaryAction
-            }
             saving = true
             saveMessage = null
 
