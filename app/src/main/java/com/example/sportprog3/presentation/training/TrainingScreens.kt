@@ -54,6 +54,7 @@ import com.example.sportprog3.ui.theme.Forest
 import com.example.sportprog3.ui.theme.Mint
 import com.example.sportprog3.ui.theme.Rose
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -642,137 +643,158 @@ private fun Attendance(session: TrainingSession?) {
     var currentSession by remember { mutableStateOf(session) }
     var availableSessions by remember { mutableStateOf<List<TrainingSession>>(emptyList()) }
     var showSessionPicker by remember { mutableStateOf(false) }
-
     var loadError by remember { mutableStateOf<String?>(null) }
-
-    val defaultPlayers = remember {
-        listOf(
-            PlayerAttendanceItem("cedros-01", "1", "Mateo Rivas", "Portero"),
-            PlayerAttendanceItem("cedros-04", "4", "Diego Torres", "Defensa"),
-            PlayerAttendanceItem("cedros-08", "8", "Andrés Flores", "Mediocampista"),
-            PlayerAttendanceItem("cedros-09", "9", "Thiago Ramos", "Delantero"),
-            PlayerAttendanceItem("cedros-10", "10", "Nicolás Paredes", "Mediocampista"),
-            PlayerAttendanceItem("cedros-11", "11", "Gabriel Soto", "Delantero"),
-            PlayerAttendanceItem("cedros-15", "15", "Bruno León", "Defensa")
-        )
-    }
 
     LaunchedEffect(session) {
         if (session != null) currentSession = session
     }
 
     LaunchedEffect(Unit) {
-        val uid = auth.currentUser?.uid ?: return@LaunchedEffect
-        firestore.collection("usuarios").document(uid).get()
-            .addOnSuccessListener { userDoc ->
-                academyId = userDoc.getString("academiaId").orEmpty()
-                if (academyId.isNotBlank()) {
-                    firestore.collection("academias").document(academyId)
-                        .collection("entrenamientos").get()
-                        .addOnSuccessListener { snapshot ->
-                            availableSessions = snapshot.documents.map { doc ->
-                                TrainingSession(
-                                    id = doc.id,
-                                    date = doc.getString("fecha").orEmpty(),
-                                    time = doc.getString("hora").orEmpty(),
-                                    teamId = doc.getString("equipoId").orEmpty(),
-                                    teamName = doc.getString("equipoNombre").orEmpty(),
-                                    field = doc.getString("cancha").orEmpty(),
-                                    durationMinutes = (doc.getLong("duracionMinutos") ?: 0L).toInt(),
-                                    objective = doc.getString("objetivo").orEmpty(),
-                                    exercises = emptyList()
-                                )
-                            }
-                        }
+        val user = auth.currentUser ?: return@LaunchedEffect
+        try {
+            val userDoc = firestore.collection("usuarios").document(user.uid).get().await()
+            val resolvedAcademy = userDoc.getString("academiaId").orEmpty().trim()
+            if (resolvedAcademy.isNotBlank()) {
+                academyId = resolvedAcademy
+                val snapshot = firestore.collection("academias").document(resolvedAcademy)
+                    .collection("entrenamientos").get().await()
+                availableSessions = snapshot.documents.map { doc ->
+                    TrainingSession(
+                        id = doc.id,
+                        date = doc.getString("fecha").orEmpty(),
+                        time = doc.getString("hora").orEmpty(),
+                        teamId = doc.getString("equipoId").orEmpty(),
+                        teamName = doc.getString("equipoNombre").orEmpty(),
+                        field = doc.getString("cancha").orEmpty(),
+                        durationMinutes = (doc.getLong("duracionMinutos") ?: 0L).toInt(),
+                        objective = doc.getString("objetivo").orEmpty(),
+                        exercises = emptyList()
+                    )
                 }
             }
+        } catch (_: Exception) {
+            // Ignored
+        }
     }
 
     val activeSession = currentSession ?: availableSessions.firstOrNull()
 
     LaunchedEffect(activeSession, academyId) {
-        val sess = activeSession ?: return@LaunchedEffect
-        loading = true
+        // Clear previous state immediately when session or academy changes
+        players = emptyList()
+        attendanceState = emptyMap()
         loadError = null
-        val resolvedAcademy = academyId.ifBlank { "academia-demo" }
-        val teamId = sess.teamId.ifBlank { "los-cedros" }
 
-        firestore.collection("academias").document(resolvedAcademy)
-            .collection("equipos").document(teamId)
-            .collection("membresiasEquipo")
-            .whereEqualTo("estado", "ACTIVA")
-            .get()
-            .addOnSuccessListener { snapshot ->
-                val loadedList = if (!snapshot.isEmpty) {
-                    snapshot.documents.map { doc ->
-                        val name = doc.getString("nombreDeportivo")
-                            ?: doc.getString("nombre")
-                            ?: doc.getString("name")
-                            ?: "Jugador"
-                        val dorsal = doc.getLong("dorsal")?.toString()
-                            ?: doc.getLong("numero")?.toString()
-                            ?: "—"
-                        val pos = doc.getString("posicion") ?: "Jugador"
-                        PlayerAttendanceItem(doc.id, dorsal, name, pos)
-                    }.sortedBy { it.number.toIntOrNull() ?: Int.MAX_VALUE }
-                } else defaultPlayers
+        val user = auth.currentUser
+        if (user == null) {
+            loadError = "Debes iniciar sesión con un usuario asociado a una academia para gestionar la asistencia."
+            loading = false
+            return@LaunchedEffect
+        }
 
-                players = loadedList
-                val initialMap = loadedList.associate { it.id to "Presente" }.toMutableMap()
+        val resolvedAcademy = academyId.trim()
+        if (resolvedAcademy.isBlank()) {
+            loadError = "Tu usuario todavía no está asociado a una academia."
+            loading = false
+            return@LaunchedEffect
+        }
 
-                // 1. Read legacy "asistencia" documents first
-                firestore.collection("academias").document(resolvedAcademy)
+        val sess = activeSession
+        if (sess == null) {
+            loading = false
+            return@LaunchedEffect
+        }
+
+        val teamId = sess.teamId.trim()
+        if (teamId.isBlank()) {
+            loadError = "La sesión seleccionada no tiene una categoría o equipo asignado."
+            loading = false
+            return@LaunchedEffect
+        }
+
+        loading = true
+        try {
+            val snapshot = firestore.collection("academias").document(resolvedAcademy)
+                .collection("equipos").document(teamId)
+                .collection("membresiasEquipo")
+                .whereEqualTo("estado", "ACTIVA")
+                .get()
+                .await()
+
+            val loadedList = if (!snapshot.isEmpty) {
+                snapshot.documents.map { doc ->
+                    val name = doc.getString("nombreDeportivo")
+                        ?: doc.getString("nombre")
+                        ?: doc.getString("name")
+                        ?: "Jugador"
+                    val dorsal = doc.getLong("dorsal")?.toString()
+                        ?: doc.getLong("numero")?.toString()
+                        ?: "—"
+                    val pos = doc.getString("posicion") ?: "Jugador"
+                    PlayerAttendanceItem(doc.id, dorsal, name, pos)
+                }.sortedBy { it.number.toIntOrNull() ?: Int.MAX_VALUE }
+            } else {
+                emptyList()
+            }
+
+            players = loadedList
+            if (loadedList.isEmpty()) {
+                loading = false
+                return@LaunchedEffect
+            }
+
+            val initialMap = loadedList.associate { it.id to "Presente" }.toMutableMap()
+
+            // 1. Fetch legacy "asistencia" (singular)
+            try {
+                val legacySnap = firestore.collection("academias").document(resolvedAcademy)
                     .collection("entrenamientos").document(sess.id)
                     .collection("asistencia")
                     .get()
-                    .addOnSuccessListener { legacySnap ->
-                        if (!legacySnap.isEmpty) {
-                            legacySnap.documents.forEach { attDoc ->
-                                val st = attDoc.getString("estado")
-                                if (!st.isNullOrBlank()) {
-                                    initialMap[attDoc.id] = st
-                                    val jId = attDoc.getString("jugadorId")
-                                    if (jId != null) initialMap[jId] = st
-                                }
-                            }
+                    .await()
+
+                if (!legacySnap.isEmpty) {
+                    legacySnap.documents.forEach { attDoc ->
+                        val st = attDoc.getString("estado")
+                        if (!st.isNullOrBlank()) {
+                            initialMap[attDoc.id] = st
+                            val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
+                            if (jId != null) initialMap[jId] = st
                         }
-                        // 2. Read canonical "asistencias" documents second (taking precedence over legacy)
-                        firestore.collection("academias").document(resolvedAcademy)
-                            .collection("entrenamientos").document(sess.id)
-                            .collection("asistencias")
-                            .get()
-                            .addOnSuccessListener { canonicalSnap ->
-                                if (!canonicalSnap.isEmpty) {
-                                    canonicalSnap.documents.forEach { attDoc ->
-                                        val st = attDoc.getString("estado")
-                                        if (!st.isNullOrBlank()) {
-                                            initialMap[attDoc.id] = st
-                                            val jId = attDoc.getString("jugadorId")
-                                            if (jId != null) initialMap[jId] = st
-                                        }
-                                    }
-                                }
-                                attendanceState = initialMap
-                                loading = false
-                            }
-                            .addOnFailureListener { err ->
-                                loadError = "No se pudieron cargar los registros de asistencia: ${err.localizedMessage ?: "Error de Firestore"}"
-                                loading = false
-                            }
                     }
-                    .addOnFailureListener { err ->
-                        loadError = "No se pudieron cargar los registros históricos de asistencia: ${err.localizedMessage ?: "Error de Firestore"}"
-                        loading = false
+                }
+            } catch (_: Exception) {
+                // Non-fatal legacy read error
+            }
+
+            // 2. Fetch canonical "asistencias" (plural) taking precedence over legacy
+            val canonicalSnap = firestore.collection("academias").document(resolvedAcademy)
+                .collection("entrenamientos").document(sess.id)
+                .collection("asistencias")
+                .get()
+                .await()
+
+            if (!canonicalSnap.isEmpty) {
+                canonicalSnap.documents.forEach { attDoc ->
+                    val st = attDoc.getString("estado")
+                    if (!st.isNullOrBlank()) {
+                        initialMap[attDoc.id] = st
+                        val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
+                        if (jId != null) initialMap[jId] = st
                     }
+                }
             }
-            .addOnFailureListener { err ->
-                loadError = "No se pudo consultar la lista de jugadores: ${err.localizedMessage ?: "Error de Firestore"}"
-                loading = false
-            }
+
+            attendanceState = initialMap
+            loading = false
+        } catch (e: Exception) {
+            loadError = "Error al consultar la lista de asistencia: ${e.localizedMessage ?: "error de Firestore"}"
+            loading = false
+        }
     }
 
-    val displayPlayers = if (players.isNotEmpty()) players else defaultPlayers
-    val currentMap = if (attendanceState.isNotEmpty()) attendanceState else displayPlayers.associate { it.id to "Presente" }
+    val displayPlayers = players
+    val currentMap = attendanceState
 
     val presentesCount = displayPlayers.count { currentMap[it.id] == "Presente" }
     val tardeCount = displayPlayers.count { currentMap[it.id] == "Tarde" }
@@ -809,6 +831,8 @@ private fun Attendance(session: TrainingSession?) {
         Notice("Cargando lista de asistencia...")
     } else if (loadError != null) {
         Notice(loadError!!, warning = true)
+    } else if (displayPlayers.isEmpty()) {
+        Notice("No hay jugadores activos registrados en este equipo.", warning = false)
     } else {
         MockCard {
             displayPlayers.forEachIndexed { index, player ->
@@ -843,28 +867,35 @@ private fun Attendance(session: TrainingSession?) {
 
     saveMessage?.let { Body(it, if (it.contains("error", ignoreCase = true) || it.contains("no se pudo", ignoreCase = true)) Rose else Forest) }
 
+    val canSave = activeSession != null &&
+        !saving &&
+        !loading &&
+        loadError == null &&
+        academyId.isNotBlank() &&
+        displayPlayers.isNotEmpty()
+
     PrimaryAction(
         text = if (saving) "Guardando asistencia…" else "Guardar asistencia",
-        enabled = activeSession != null && !saving && !loading && loadError == null,
+        enabled = canSave,
         onClick = {
             val sess = activeSession ?: return@PrimaryAction
-            if (loadError != null) {
-                saveMessage = "No se puede guardar: Se produjo un error al cargar la asistencia de Firestore."
-                return@PrimaryAction
-            }
+            val user = auth.currentUser ?: return@PrimaryAction
+            val uid = user.uid
             if (academyId.isBlank()) {
                 saveMessage = "No se pudo guardar: Tu usuario todavía no está asociado a una academia."
                 return@PrimaryAction
             }
-            val uid = auth.currentUser?.uid ?: "user-demo"
-            val resolvedAcademy = academyId.ifBlank { "academia-demo" }
+            if (loadError != null || displayPlayers.isEmpty()) {
+                saveMessage = "No se puede guardar la asistencia para un equipo sin jugadores o con error de carga."
+                return@PrimaryAction
+            }
             saving = true
             saveMessage = null
 
             scope.launch {
                 try {
                     val batch = firestore.batch()
-                    val asistenciaCollection = firestore.collection("academias").document(resolvedAcademy)
+                    val asistenciaCollection = firestore.collection("academias").document(academyId)
                         .collection("entrenamientos").document(sess.id)
                         .collection("asistencias")
 
@@ -872,7 +903,7 @@ private fun Attendance(session: TrainingSession?) {
                         val st = currentMap[player.id] ?: "Presente"
                         val docRef = asistenciaCollection.document(player.id)
                         val attData = mapOf(
-                            "academiaId" to resolvedAcademy,
+                            "academiaId" to academyId,
                             "equipoId" to sess.teamId,
                             "entrenamientoId" to sess.id,
                             "jugadorId" to player.id,
@@ -886,7 +917,7 @@ private fun Attendance(session: TrainingSession?) {
                         batch.set(docRef, attData, SetOptions.merge())
                     }
 
-                    val sessionRef = firestore.collection("academias").document(resolvedAcademy)
+                    val sessionRef = firestore.collection("academias").document(academyId)
                         .collection("entrenamientos").document(sess.id)
                     batch.set(
                         sessionRef,
@@ -903,16 +934,12 @@ private fun Attendance(session: TrainingSession?) {
                         SetOptions.merge()
                     )
 
-                    batch.commit().addOnSuccessListener {
-                        saving = false
-                        saveMessage = "Asistencia guardada en Firestore correctamente."
-                    }.addOnFailureListener { err ->
-                        saving = false
-                        saveMessage = "Error al guardar: ${err.localizedMessage}"
-                    }
+                    batch.commit().await()
+                    saving = false
+                    saveMessage = "¡Asistencia guardada en Firestore correctamente!"
                 } catch (e: Exception) {
                     saving = false
-                    saveMessage = "Error al guardar: ${e.localizedMessage}"
+                    saveMessage = "No se pudo guardar la asistencia: ${e.localizedMessage ?: "error en Firestore"}"
                 }
             }
         }
