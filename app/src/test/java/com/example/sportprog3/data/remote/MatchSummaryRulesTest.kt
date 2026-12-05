@@ -52,9 +52,10 @@ class MatchSummaryRulesTest {
     }
 
     @Test
-    fun flagsInventedMinutesAndDorsals() {
+    fun flagsInventedMinutesScoresAndDorsals() {
         val issues = MatchSummaryRules.validate("Ganó 2-1 con gol de #7 al 33′.", source)
         assertTrue(issues.any { it.contains("33") })
+        assertTrue(issues.any { it.contains("2-1") })
         assertTrue(issues.any { it.contains("#7") })
     }
 

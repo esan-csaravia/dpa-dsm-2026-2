@@ -75,6 +75,7 @@ object MatchSummaryRules {
 
     private val minuteMark = Regex("""(\d{1,3})\s*[′'’]""")
     private val minuteWord = Regex("""minuto\s+(\d{1,3})""", RegexOption.IGNORE_CASE)
+    private val score = Regex("""(?<![\d-])(\d{1,2})\s*[-–—]\s*(\d{1,2})(?![\d-])""")
     private val dorsal = Regex("""#(\d{1,2})\b""")
 
     /** Returns the facts in [text] that cannot be traced to [source]; empty means valid. */
@@ -86,6 +87,12 @@ object MatchSummaryRules {
         val mentioned = (minuteMark.findAll(text) + minuteWord.findAll(text))
             .map { it.groupValues[1].toInt() }.toSortedSet()
         mentioned.filterNot { it in minutes }.forEach { issues += "Minuto $it′ no existe en los eventos del partido." }
+        val allowedScores = setOf(
+            source.golesLocal to source.golesVisitante, source.golesVisitante to source.golesLocal
+        )
+        score.findAll(text).map { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+            .filterNot { it in allowedScores }.toSet()
+            .forEach { issues += "Marcador ${it.first}-${it.second} no coincide con ${source.golesLocal}-${source.golesVisitante}." }
         val dorsales = source.eventos.flatMap { listOf(it.jugador, it.sale, it.entra) }
             .flatMap { dorsal.findAll(it).map { m -> m.groupValues[1] }.toList() }.toSet()
         dorsal.findAll(text).map { it.groupValues[1] }.filterNot { it in dorsales }.toSet()
