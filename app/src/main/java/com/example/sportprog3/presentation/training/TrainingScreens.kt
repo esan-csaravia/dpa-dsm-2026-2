@@ -157,11 +157,15 @@ private fun DocumentSnapshot.convertirSesion(): SesionAsistencia {
 // =====================================================
 
 @Composable
-fun TrainingScreens(screen: Int, onNavigate: (Int) -> Unit = {}) {
-    var selectedSession by remember { mutableStateOf<TrainingSession?>(null) }
+fun TrainingScreens(
+    screen: Int,
+    onNavigate: (Int) -> Unit = {},
+    selectedSession: TrainingSession? = null,
+    onSessionSelected: (TrainingSession) -> Unit = {}
+) {
     ScreenFrame {
         if (screen == 8) {
-            TrainingPlan(onNavigate = onNavigate, onSessionSelected = { selectedSession = it })
+            TrainingPlan(onNavigate = onNavigate, onSessionSelected = onSessionSelected)
         } else {
             Attendance(session = selectedSession)
         }
