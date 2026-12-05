@@ -7,6 +7,13 @@ data class AttendanceRecord(
     val estado: String = ""
 )
 
+data class AttendanceContext(
+    val userId: String,
+    val academyId: String,
+    val teamId: String,
+    val sessionId: String
+)
+
 object AttendanceRules {
 
     /**
@@ -33,7 +40,7 @@ object AttendanceRules {
             }
         }
 
-        // 2. Process canonical records second (takes precedence)
+        // 2. Process canonical records second (takes precedence over legacy)
         canonicalRecords.forEach { doc ->
             val status = doc.estado.trim()
             if (status.isNotBlank()) {
@@ -47,22 +54,24 @@ object AttendanceRules {
     }
 
     /**
-     * Verifies save eligibility for training attendance.
+     * Verifies save eligibility for training attendance requiring an EXACT context match.
      */
     fun isSaveEligible(
-        authenticatedUserId: String?,
-        academyId: String?,
-        selectedSessionId: String?,
-        loadedSessionId: String?,
+        currentContext: AttendanceContext?,
+        loadedContext: AttendanceContext?,
+        canManage: Boolean,
         playerCount: Int,
         isLoading: Boolean,
         isSaving: Boolean,
         loadError: String?
     ): Boolean {
-        if (authenticatedUserId.isNullOrBlank()) return false
-        if (academyId.isNullOrBlank()) return false
-        if (selectedSessionId.isNullOrBlank()) return false
-        if (loadedSessionId != selectedSessionId) return false
+        if (!canManage) return false
+        if (currentContext == null || loadedContext == null) return false
+        if (currentContext != loadedContext) return false
+        if (currentContext.userId.isBlank()) return false
+        if (currentContext.academyId.isBlank()) return false
+        if (currentContext.teamId.isBlank()) return false
+        if (currentContext.sessionId.isBlank()) return false
         if (playerCount <= 0) return false
         if (isLoading || isSaving) return false
         if (loadError != null) return false

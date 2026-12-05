@@ -44,6 +44,10 @@ object TrainingRepository {
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val firestore by lazy { FirebaseFirestore.getInstance() }
 
+    /** Single team-management policy shared by training sessions and attendance. */
+    fun canManageRole(role: String): Boolean =
+        role.equals("Entrenador", ignoreCase = true) || role.equals("Administrador", ignoreCase = true)
+
     fun observeDirectory(onChanged: (TrainingDirectoryState) -> Unit): () -> Unit {
         val uid = auth.currentUser?.uid
         if (uid == null) {
@@ -85,7 +89,7 @@ object TrainingRepository {
 
                 val academyId = user.getString("academiaId").orEmpty().trim()
                 val role = user.getString("rol").orEmpty().trim()
-                val canManage = role.equals("Entrenador", ignoreCase = true) || role.equals("Administrador", ignoreCase = true)
+                val canManage = canManageRole(role)
 
                 if (academyId.isBlank()) {
                     clearAcademyListeners()

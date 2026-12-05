@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.sportprog3.data.remote.AttendanceContext
 import com.example.sportprog3.data.remote.AttendanceRecord
 import com.example.sportprog3.data.remote.AttendanceRules
 import com.example.sportprog3.data.remote.TrainingDirectoryState
@@ -646,7 +647,8 @@ private fun Attendance(session: TrainingSession?) {
     var availableSessions by remember { mutableStateOf<List<TrainingSession>>(emptyList()) }
     var showSessionPicker by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var loadedSessionId by remember { mutableStateOf<String?>(null) }
+    var loadedContext by remember { mutableStateOf<AttendanceContext?>(null) }
+    var canManage by remember { mutableStateOf(false) }
 
     LaunchedEffect(session) {
         if (session != null) currentSession = session
@@ -657,6 +659,7 @@ private fun Attendance(session: TrainingSession?) {
         try {
             val userDoc = firestore.collection("usuarios").document(user.uid).get().await()
             val resolvedAcademy = userDoc.getString("academiaId").orEmpty().trim()
+            canManage = TrainingRepository.canManageRole(userDoc.getString("rol").orEmpty().trim())
             if (resolvedAcademy.isNotBlank()) {
                 academyId = resolvedAcademy
                 val snapshot = firestore.collection("academias").document(resolvedAcademy)
@@ -689,7 +692,7 @@ private fun Attendance(session: TrainingSession?) {
         players = emptyList()
         attendanceState = emptyMap()
         loadError = null
-        loadedSessionId = null
+        loadedContext = null
 
         val user = auth.currentUser
         if (user == null) {
@@ -744,8 +747,9 @@ private fun Attendance(session: TrainingSession?) {
             }
 
             players = loadedList
+            val readContext = AttendanceContext(user.uid, resolvedAcademy, teamId, sess.id)
             if (loadedList.isEmpty()) {
-                loadedSessionId = sess.id
+                loadedContext = readContext
                 loading = false
                 return@LaunchedEffect
             }
@@ -753,25 +757,23 @@ private fun Attendance(session: TrainingSession?) {
             val legacyRecords = mutableListOf<AttendanceRecord>()
             val canonicalRecords = mutableListOf<AttendanceRecord>()
 
-            // 1. Fetch legacy "asistencia" (singular)
-            try {
-                val legacySnap = firestore.collection("academias").document(resolvedAcademy)
-                    .collection("entrenamientos").document(sess.id)
-                    .collection("asistencia")
-                    .get()
-                    .await()
+            // 1. Fetch legacy "asistencia" (singular). A failure here must NOT be ignored:
+            // it propagates to the outer handler, sets loadError and blocks saving.
+            val legacySnap = firestore.collection("academias").document(resolvedAcademy)
+                .collection("entrenamientos").document(sess.id)
+                .collection("asistencia")
+                .get()
+                .await()
 
-                if (!legacySnap.isEmpty) {
-                    legacySnap.documents.forEach { attDoc ->
-                        val st = attDoc.getString("estado").orEmpty()
-                        val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
-                        legacyRecords.add(AttendanceRecord(attDoc.id, jId, jId, st))
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Non-fatal legacy read error
+            legacySnap.documents.forEach { attDoc ->
+                legacyRecords.add(
+                    AttendanceRecord(
+                        docId = attDoc.id,
+                        jugadorId = attDoc.getString("jugadorId"),
+                        membresiaId = attDoc.getString("membresiaId"),
+                        estado = attDoc.getString("estado").orEmpty()
+                    )
+                )
             }
 
             // 2. Fetch canonical "asistencias" (plural) taking precedence
@@ -781,12 +783,15 @@ private fun Attendance(session: TrainingSession?) {
                 .get()
                 .await()
 
-            if (!canonicalSnap.isEmpty) {
-                canonicalSnap.documents.forEach { attDoc ->
-                    val st = attDoc.getString("estado").orEmpty()
-                    val jId = attDoc.getString("jugadorId") ?: attDoc.getString("membresiaId")
-                    canonicalRecords.add(AttendanceRecord(attDoc.id, jId, jId, st))
-                }
+            canonicalSnap.documents.forEach { attDoc ->
+                canonicalRecords.add(
+                    AttendanceRecord(
+                        docId = attDoc.id,
+                        jugadorId = attDoc.getString("jugadorId"),
+                        membresiaId = attDoc.getString("membresiaId"),
+                        estado = attDoc.getString("estado").orEmpty()
+                    )
+                )
             }
 
             attendanceState = AttendanceRules.mergeAttendance(
@@ -794,7 +799,7 @@ private fun Attendance(session: TrainingSession?) {
                 legacyRecords = legacyRecords,
                 canonicalRecords = canonicalRecords
             )
-            loadedSessionId = sess.id
+            loadedContext = readContext
             loading = false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -878,11 +883,13 @@ private fun Attendance(session: TrainingSession?) {
 
     saveMessage?.let { Body(it, if (it.contains("error", ignoreCase = true) || it.contains("no se pudo", ignoreCase = true)) Rose else Forest) }
 
+    val currentContext = auth.currentUser?.uid?.let { uid ->
+        activeSession?.let { AttendanceContext(uid, academyId.trim(), it.teamId.trim(), it.id) }
+    }
     val canSave = AttendanceRules.isSaveEligible(
-        authenticatedUserId = auth.currentUser?.uid,
-        academyId = academyId,
-        selectedSessionId = activeSession?.id,
-        loadedSessionId = loadedSessionId,
+        currentContext = currentContext,
+        loadedContext = loadedContext,
+        canManage = canManage,
         playerCount = displayPlayers.size,
         isLoading = loading,
         isSaving = saving,
@@ -948,6 +955,9 @@ private fun Attendance(session: TrainingSession?) {
                     batch.commit().await()
                     saving = false
                     saveMessage = "¡Asistencia guardada en Firestore correctamente!"
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    saving = false
+                    throw e
                 } catch (e: Exception) {
                     saving = false
                     saveMessage = "No se pudo guardar la asistencia: ${e.localizedMessage ?: "error en Firestore"}"
