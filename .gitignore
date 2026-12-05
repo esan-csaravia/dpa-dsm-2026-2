@@ -52,5 +52,14 @@ nvidia.properties
 service-account*.json
 *-adminsdk-*.json
 firebase/firestore-uid-map.json
+firebase/node_modules/
+# The emulator variant's google-services.json is a fake demo-sportpro config (no credentials).
+!app/src/emulator/google-services.json
+firebase/firebase-debug.log
+firebase/firestore-debug.log
+firebase/ui-debug.log
+firebase/backup/
 payload.json
 *.md
+!README.md
+!readme.md

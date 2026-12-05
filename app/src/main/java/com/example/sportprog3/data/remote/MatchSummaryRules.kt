@@ -86,7 +86,7 @@ object MatchSummaryRules {
         val minutes = source.eventos.map { it.minuto }.toSet()
         val mentioned = (minuteMark.findAll(text) + minuteWord.findAll(text))
             .map { it.groupValues[1].toInt() }.toSortedSet()
-        mentioned.filterNot { it in minutes }.forEach { issues += "Minuto $it′ no existe en los eventos." }
+        mentioned.filterNot { it in minutes }.forEach { issues += "Minuto $it′ no existe en los eventos del partido." }
         val allowedScores = setOf(
             source.golesLocal to source.golesVisitante, source.golesVisitante to source.golesLocal
         )

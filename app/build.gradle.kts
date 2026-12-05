@@ -32,13 +32,24 @@ android {
 
         buildConfigField("String", "NVIDIA_API_KEY", nvidiaValue("NVIDIA_API_KEY"))
         buildConfigField("String", "NVIDIA_MODEL", nvidiaValue("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"))
+        buildConfigField("boolean", "USE_FIREBASE_EMULATOR", "false")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
         }
-
+        // Emulator-only runtime-validation variant (see firebase/README.md). Distinct application id,
+        // its own fake google-services.json (project demo-sportpro) in src/emulator/, no AI key, and
+        // cleartext allowed only for 10.0.2.2. debug/release are unchanged.
+        create("emulator") {
+            initWith(getByName("debug"))
+            matchingFallbacks += listOf("debug")
+            applicationIdSuffix = ".emulator"
+            versionNameSuffix = "-emulator"
+            buildConfigField("boolean", "USE_FIREBASE_EMULATOR", "true")
+            buildConfigField("String", "NVIDIA_API_KEY", "\"\"")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

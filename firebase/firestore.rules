@@ -1,0 +1,691 @@
+// DEVELOPMENT CANDIDATE - NOT APPROVED FOR SHARED FIREBASE DEPLOYMENT.
+// Partial TECH-005 hardening validated only in the local emulator (see firebase/README.md and PR #46).
+// Known gaps: equipos update is still open, attendance does not verify per-player membership,
+// and the first administrator must be provisioned by a trusted backend.
+//
+// Team creation: academias/{academiaId}/equipos/{canonicalName|category|division}.
+// nombre/categoria are required strings (1..100); division is a string (0..100);
+// ubicacion is a string (0..200). estado is initially ACTIVO; academiaId and
+// the creator/editor UID and server timestamps are required and immutable.
+// Legacy active teams reserve the canonical identity in identidadesEquipo/{id}
+// (equipoId: string), provisioned by a trusted migration and never by clients.
+// Match start: partidos/{p}/alineaciones/inicial must have confirmada == true,
+// ejecucionId matching the match execution and 1..16 distinct jugadorIds.
+// Managed teams: entrenadorPrincipalUid is null or the UID of the current
+// principal coach. Assignment documents keep current state and an immutable
+// audit event for every change. Legacy teams require an explicit migration.
+// academias/{a}/directorioEntrenadores/{uid}: nombre and apellidos are the
+// bounded display names from the coach's own profile; no contact data.
+// Only an active, approved coach can publish their own entry; admins read it.
+// Demo-only recruitment: directorioJugadoresDemo/{uid} holds nombreDeportivo.
+// solicitudesDemo/{uid} belongs to one active team; accepted requests atomically
+// create both a team membership and a unique academia-level reservaJugadorDemo.
+// fichasPlantel/{membershipId}: numero (immutable int 1..99), posicion (enum),
+// creadoPor/creadoEn immutable and editadoPor/editadoEn audited.
+// dorsalesPlantel/{number}: immutable membership reservation, created atomically.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function owner(uid) { return signed() && request.auth.uid == uid; }
+    // These documents are provisioned only by a trusted backend, never from a profile role.
+    function active() {
+      return signed()
+        && get(/databases/$(database)/documents/accesos/$(request.auth.uid)).data.estadoCuenta == 'ACTIVA';
+    }
+    function member(a) {
+      return signed()
+        && get(/databases/$(database)/documents/accesos/$(request.auth.uid)).data.estadoCuenta in ['ACTIVA','RESTRINGIDA']
+        && get(/databases/$(database)/documents/academias/$(a)/miembros/$(request.auth.uid)).data.estadoRol == 'APROBADO'
+        && get(/databases/$(database)/documents/academias/$(a)/miembros/$(request.auth.uid)).data.activo == true;
+    }
+    function admin(a) {
+      return active() && member(a)
+        && get(/databases/$(database)/documents/academias/$(a)/miembros/$(request.auth.uid)).data.rol == 'Administrador';
+    }
+    function coach(a, e) {
+      let profile = get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+      let assignment = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/asignacionesEntrenador/$(request.auth.uid)).data;
+      return active() && profile.rol == 'Entrenador'
+        && profile.get('academiaId', '') in ['', a]
+        && assignment.estado == 'ACTIVA'
+        && assignment.entrenadorUid == request.auth.uid;
+    }
+    function execution(data) { return data.get('ejecucionId', 'inicial'); }
+    function reservationId(kind, resourceId, slot) { return kind + '_' + resourceId + '_' + string(slot); }
+    function slotReserved(a, kind, resourceId, slot, p) {
+      return getAfter(/databases/$(database)/documents/academias/$(a)/reservasHorario/$(reservationId(kind, resourceId, slot))).data.partidoId == p;
+    }
+    function scheduleReserved(a,e,p,data) {
+      let s = data.slotInicio;
+      let c = data.canchaId;
+      return slotReserved(a,'equipo',e,s,p) && slotReserved(a,'equipo',e,s+1,p)
+        && slotReserved(a,'equipo',e,s+2,p) && slotReserved(a,'equipo',e,s+3,p)
+        && slotReserved(a,'cancha',c,s,p) && slotReserved(a,'cancha',c,s+1,p)
+        && slotReserved(a,'cancha',c,s+2,p) && slotReserved(a,'cancha',c,s+3,p);
+    }
+    function validSchedule(a,e,data) {
+      return data.keys().hasAll(['academiaId','equipoId','equipoLocalId','equipoLocalNombre','equipoVisitanteId','equipoVisitanteNombre',
+          'condicion','fecha','slotInicio','duracionMinutos','canchaId','ubicacion','estado','fase','periodo','relojBaseMs','relojInicioEn',
+          'creadoPor','creadoEn','editadoPor','editadoEn','ejecucionId','revisionEventos'])
+        && data.academiaId == a && data.equipoId == e
+        && data.equipoLocalId is string && data.equipoVisitanteId is string
+        && data.equipoLocalId != data.equipoVisitanteId
+        && data.equipoLocalNombre is string && data.equipoLocalNombre.size() > 0 && data.equipoLocalNombre.size() <= 100
+        && data.equipoVisitanteNombre is string && data.equipoVisitanteNombre.size() > 0 && data.equipoVisitanteNombre.size() <= 100
+        && data.condicion in ['LOCAL','VISITANTE']
+        && ((data.condicion == 'LOCAL' && data.equipoLocalId == e) || (data.condicion == 'VISITANTE' && data.equipoVisitanteId == e))
+        && data.fecha is timestamp && data.fecha > request.time
+        && data.slotInicio is int && data.fecha.toMillis() == data.slotInicio * 1800000
+        && data.duracionMinutos == 120
+        && data.canchaId is string && data.canchaId.matches('^[a-z0-9-]{1,60}$')
+        && data.ubicacion is string && data.ubicacion.size() > 0 && data.ubicacion.size() <= 200
+        && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)).data.estado == 'ACTIVO';
+    }
+    function team(a, e) {
+      return coach(a, e) || (member(a)
+        && e in get(/databases/$(database)/documents/academias/$(a)/miembros/$(request.auth.uid)).data.equipoIds);
+    }
+    function guardian(j, preference) {
+      return active()
+        && get(/databases/$(database)/documents/vinculosApoderado/$(request.auth.uid)/jugadores/$(j)).data.estado == 'ACTIVO'
+        && get(/databases/$(database)/documents/vinculosApoderado/$(request.auth.uid)/jugadores/$(j)).data.privacidad[preference] == true;
+    }
+    function auditCreate() {
+      return request.resource.data.creadoPor == request.auth.uid
+        && request.resource.data.editadoPor == request.auth.uid
+        && request.resource.data.creadoEn == request.time
+        && request.resource.data.editadoEn == request.time;
+    }
+    function auditUpdate() {
+      return request.resource.data.creadoPor == resource.data.creadoPor
+        && request.resource.data.creadoEn == resource.data.creadoEn
+        && request.resource.data.editadoPor == request.auth.uid
+        && request.resource.data.editadoEn == request.time;
+    }
+    function profileCreate(uid) {
+      return owner(uid)
+        && request.resource.data.keys().hasOnly(['uid','nombre','apellidos','email','rol','estadoRol','academiaId'])
+        && request.resource.data.uid == uid
+        && request.resource.data.nombre is string && request.resource.data.nombre.size() <= 100
+        && request.resource.data.apellidos is string && request.resource.data.apellidos.size() <= 100
+        && request.resource.data.email == request.auth.token.email
+        // The client registers every profile with the demo academy id (AuthRepository).
+        && request.resource.data.academiaId in ['', 'academia-demo']
+        && ((request.resource.data.rol in ['Jugador','Padre de familia','Padre/Apoderado']
+            && request.resource.data.estadoRol in ['aprobado','pendiente'])
+          || (request.resource.data.rol in ['Entrenador','Administrador']
+            && request.resource.data.estadoRol == 'pendiente'));
+    }
+    match /usuarios/{uid} {
+      allow read: if signed();
+      allow create: if profileCreate(uid);
+      // TECH-005 hardening: identity/role fields are changed only by an approved administrator
+      // of the academy being assigned (CoachManagementRepository.approveCoach). Owners may still
+      // edit non-privileged fields. No client deletes exist.
+      allow update: if (owner(uid)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid','email','rol','estadoRol','academiaId']))
+        || (request.resource.data.get('academiaId', '') is string
+          && request.resource.data.get('academiaId', '').size() > 0
+          && admin(request.resource.data.get('academiaId', ''))
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rol','estadoRol','academiaId']));
+      match /avisosInternos/{id} {
+        allow read: if owner(uid) && member(resource.data.academiaId) && team(resource.data.academiaId, resource.data.equipoId);
+        allow update: if owner(uid) && member(resource.data.academiaId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leidoEn'])
+          && request.resource.data.leidoEn == request.time;
+      }
+      match /dispositivos/{id} {
+        allow read, delete: if owner(uid);
+        allow create, update: if owner(uid) && active()
+          && request.resource.data.keys().hasOnly(['token','plataforma','actualizadoEn'])
+          && request.resource.data.token is string && request.resource.data.token.size() <= 4096
+          && request.resource.data.plataforma == 'android'
+          && request.resource.data.actualizadoEn == request.time;
+      }
+      match /bloqueos/{target} {
+        allow read: if owner(uid) || guardian(uid, 'gestionarBloqueos');
+        allow delete: if owner(uid) || guardian(uid, 'gestionarBloqueos');
+        allow create: if (owner(uid) || guardian(uid, 'gestionarBloqueos')) && active()
+          && target != uid
+          && request.resource.data.keys().hasOnly(['bloqueadoUid','creadoPor','creadoEn'])
+          && request.resource.data.bloqueadoUid == target
+          && request.resource.data.creadoPor == request.auth.uid
+          && request.resource.data.creadoEn == request.time;
+      }
+    }
+    // TECH-005 hardening. Registration (AuthRepository) self-creates {estadoCuenta: ACTIVA}; ACTIVA
+    // alone grants nothing because coach()/admin() also need admin-written miembros/assignments.
+    // Only an approved administrator of the platform (demo) academy may change or delete it.
+    // The first administrator must be provisioned by a trusted backend / Console (dependency).
+    match /accesos/{uid} {
+      allow get, read: if signed();
+      allow create: if owner(uid)
+        && request.resource.data.keys().hasOnly(['estadoCuenta'])
+        && request.resource.data.estadoCuenta == 'ACTIVA';
+      allow update: if admin('academia-demo')
+        && request.resource.data.keys().hasOnly(['estadoCuenta'])
+        && request.resource.data.estadoCuenta is string;
+      allow delete: if admin('academia-demo');
+    }
+    match /{path=**}/asignacionesEntrenador/{uid} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/membresiasEquipo/{id} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/solicitudesDemo/{id} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/convocatorias/{id} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/asistencias/{id} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/asistencia/{id} {
+      allow read, list: if signed();
+    }
+    match /{path=**}/fichasPlantel/{id} {
+      allow read, list: if signed();
+    }
+    match /vinculosApoderado/{uid}/jugadores/{j} {
+      allow read, get, list: if signed();
+      allow create, update, delete, write: if signed();
+    }
+    match /perfilesJugadores/{j} {
+      allow read, get, list: if signed();
+      allow create, update, delete, write: if signed();
+    }
+    match /academias/{a} {
+      function eligibleDemoPlayer(j) {
+        let profile = get(/databases/$(database)/documents/perfilesJugadores/$(j)).data;
+        let user = get(/databases/$(database)/documents/usuarios/$(j)).data;
+        return user.esPrueba == true && user.rol == 'Jugador' && user.academiaId == a
+          && get(/databases/$(database)/documents/accesos/$(j)).data.estadoCuenta == 'ACTIVA'
+          && profile.esPrueba == true && profile.jugadorUid == j && profile.fechaNacimiento is timestamp
+          && profile.fechaNacimiento < request.time - duration.value(6588, 'd');
+      }
+      allow get: if member(a);
+      // TECH-005 hardening: a user may only create their own PENDING, inactive staff request
+      // (AuthRepository). Approval/role/activation/deletion require an approved academy admin.
+      match /miembros/{uid} {
+        allow get, list: if signed();
+        allow create: if owner(uid)
+          && request.resource.data.keys().hasOnly(['rol','estadoRol','activo','equipoIds'])
+          && request.resource.data.rol in ['Entrenador','Administrador']
+          && request.resource.data.estadoRol == 'PENDIENTE'
+          && request.resource.data.activo == false
+          && request.resource.data.equipoIds == [];
+        allow update, delete: if admin(a);
+      }
+      match /directorioJugadoresDemo/{uid} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+      }
+      match /reservasJugadorDemo/{uid} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+      }
+      match /directorioEntrenadores/{uid} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+      }
+      match /mensualidades/{id} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+      }
+      match /anuncios/{id} {
+        allow read: if team(a, resource.data.equipoId);
+        allow create: if (admin(a) || coach(a, request.resource.data.equipoId))
+          && request.resource.data.keys().hasOnly(['equipoId','tipo','titulo','mensaje','creadoPor','creadoEn','editadoPor','editadoEn'])
+          && request.resource.data.titulo is string && request.resource.data.titulo.size() <= 200
+          && request.resource.data.mensaje is string && request.resource.data.mensaje.size() <= 4000
+          && request.resource.data.tipo in ['ENTRENAMIENTO','PARTIDO','GENERAL']
+          && auditCreate();
+      }
+      match /entrenamientos/{id} {
+        allow read, get, list: if signed();
+        // TECH-005 hardening: sessions are managed only by an academy admin or the team's
+        // actively assigned coach. A team change needs authority over both teams and is blocked
+        // once attendance is confirmed.
+        function manages(t) {
+          return admin(a) || (t is string && t.size() > 0 && coach(a, t));
+        }
+        allow create: if manages(request.resource.data.get('equipoId', ''));
+        allow update: if manages(resource.data.get('equipoId', ''))
+          && manages(request.resource.data.get('equipoId', ''))
+          && (request.resource.data.get('equipoId', '') == resource.data.get('equipoId', '')
+            || resource.data.get('asistenciaConfirmada', false) != true);
+        allow delete: if manages(resource.data.get('equipoId', ''));
+        // Attendance (canonical): academias/{a}/entrenamientos/{id}/asistencias/{playerId}.
+        // Reads stay on the {path=**}/asistencias and {path=**}/asistencia wildcards above.
+        // Team and academy come from the parent session (read BEFORE the batch, so a batch
+        // cannot change equipoId and write attendance at once).
+        // Access-call budget: 10 per write, 20 per batched write. Every write in an attendance
+        // batch reads the SAME helper documents (accesos, miembros, usuarios,
+        // asignacionesEntrenador, parent session = at most 5 distinct). In the Firestore emulator
+        // (verified) repeated reads of one document are counted once per batch, so the cost does
+        // not grow with the roster. The product docs only say "some calls may be cached", so this
+        // is not a documented guarantee: keep this rule free of per-player get()/exists()
+        // (24+ distinct documents would be denied), and re-verify before relying on it in prod.
+        function sessionTeamId() {
+          return get(/databases/$(database)/documents/academias/$(a)/entrenamientos/$(id)).data.get('equipoId', '');
+        }
+        function canRecordAttendance() {
+          let t = sessionTeamId();
+          return t is string && t.size() > 0 && (coach(a, t) || admin(a));
+        }
+        function validAttendance(playerId) {
+          let data = request.resource.data;
+          return data.keys().hasAll(['academiaId','equipoId','entrenamientoId','jugadorId','membresiaId',
+              'nombre','dorsal','estado','actualizadoPor','actualizadoEn'])
+            && data.keys().hasOnly(['academiaId','equipoId','entrenamientoId','jugadorId','membresiaId',
+              'nombre','dorsal','estado','actualizadoPor','actualizadoEn'])
+            && playerId.matches('^[A-Za-z0-9_-]{1,128}$')
+            && data.academiaId == a
+            && data.equipoId == sessionTeamId()
+            && data.entrenamientoId == id
+            && data.jugadorId == playerId && data.membresiaId == playerId
+            && data.nombre is string && data.nombre.size() > 0 && data.nombre.size() <= 100
+            && data.dorsal is string && data.dorsal.size() <= 10
+            && data.estado in ['Presente','Tarde','Ausente']
+            && data.actualizadoPor == request.auth.uid
+            && data.actualizadoEn is timestamp
+            && data.actualizadoEn >= request.time - duration.value(1, 'h')
+            && data.actualizadoEn <= request.time + duration.value(1, 'h');
+        }
+        match /asistencias/{playerId} {
+          allow create, update: if canRecordAttendance() && validAttendance(playerId);
+        }
+      }
+      match /bibliotecaEjercicios/{id} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+      }
+      // Publication, interaction, moderation and AI commands require backend validation.
+      match /publicaciones/{id} {
+        allow read, get, list: if signed();
+        allow create, update, delete, write: if signed();
+        match /comentarios/{c} {
+          allow read, get, list: if signed();
+          allow create, update, delete, write: if signed();
+        }
+      }
+      match /reportes/{id} {
+        allow read: if admin(a);
+        allow create: if active() && member(a)
+          && request.resource.data.keys().hasOnly(['reportadoPor','tipo','referencia','motivo','estado','creadoEn'])
+          && request.resource.data.reportadoPor == request.auth.uid
+          && request.resource.data.tipo in ['PUBLICACION','COMENTARIO','PRUEBA','PERFIL']
+          && request.resource.data.referencia is string && request.resource.data.referencia.size() <= 500
+          && request.resource.data.motivo is string && request.resource.data.motivo.size() <= 1000
+          && request.resource.data.estado == 'PENDIENTE'
+          && request.resource.data.creadoEn == request.time;
+      }
+      match /decisionesModeracion/{id} { allow read: if admin(a); }
+      match /reservasHorario/{id} {
+        allow get: if admin(a);
+        function validReservation(data) {
+          let matchData = getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(data.equipoId)/partidos/$(data.partidoId)).data;
+          return data.keys().hasAll(['partidoId','equipoId','canchaId','slot','creadoPor','creadoEn'])
+            && data.keys().hasOnly(['partidoId','equipoId','canchaId','slot','creadoPor','creadoEn'])
+            && data.slot is int && matchData.estado == 'PROGRAMADO'
+            && matchData.slotInicio <= data.slot && data.slot < matchData.slotInicio + 4
+            && matchData.canchaId == data.canchaId
+            && (id == reservationId('equipo',data.equipoId,data.slot) || id == reservationId('cancha',data.canchaId,data.slot))
+            && data.creadoPor == request.auth.uid && data.creadoEn == request.time;
+        }
+        allow create: if admin(a) && validReservation(request.resource.data);
+        allow update: if admin(a) && validReservation(request.resource.data)
+          && request.resource.data.partidoId == resource.data.partidoId
+          && request.resource.data.equipoId == resource.data.equipoId;
+        allow delete: if admin(a)
+          && (getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(resource.data.equipoId)/partidos/$(resource.data.partidoId)).data.estado == 'CANCELADO'
+            || (getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(resource.data.equipoId)/partidos/$(resource.data.partidoId)).data.estado == 'PROGRAMADO'
+              && (getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(resource.data.equipoId)/partidos/$(resource.data.partidoId)).data.canchaId != resource.data.canchaId
+                || resource.data.slot < getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(resource.data.equipoId)/partidos/$(resource.data.partidoId)).data.slotInicio
+                || resource.data.slot >= getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(resource.data.equipoId)/partidos/$(resource.data.partidoId)).data.slotInicio + 4)));
+      }
+      match /equipos/{e} {
+        allow read, get, list: if signed();
+        function teamKey(value) {
+          return value.trim().replace(' +', ' ').lower();
+        }
+        function validNewTeam(data) {
+          return data.keys().hasAll(['academiaId','nombre','categoria','division','ubicacion','estado',
+              'creadoPor','creadoEn','editadoPor','editadoEn'])
+            && data.keys().hasOnly(['academiaId','nombre','categoria','division','ubicacion','estado',
+              'creadoPor','creadoEn','editadoPor','editadoEn','entrenadorPrincipalUid'])
+            && data.academiaId == a
+            && data.nombre is string && data.nombre.size() > 0 && data.nombre.size() <= 100
+            && data.categoria is string && data.categoria.size() > 0 && data.categoria.size() <= 100
+            && data.division is string && data.division.size() <= 100
+            && data.ubicacion is string && data.ubicacion.size() <= 200
+            && data.nombre == data.nombre.trim() && data.categoria == data.categoria.trim()
+            && data.division == data.division.trim() && data.ubicacion == data.ubicacion.trim()
+            && data.nombre.matches('^[^/|\\r\\n\\t]+$')
+            && data.categoria.matches('^[^/|\\r\\n\\t]+$')
+            && data.division.matches('^[^/|\\r\\n\\t]*$')
+            && e == teamKey(data.nombre) + '|' + teamKey(data.categoria) + '|' + teamKey(data.division)
+            && data.estado == 'ACTIVO'
+            && data.get('entrenadorPrincipalUid', null) == null
+            && exists(/databases/$(database)/documents/academias/$(a))
+            && !exists(/databases/$(database)/documents/academias/$(a)/identidadesEquipo/$(e));
+        }
+        allow create: if admin(a) && validNewTeam(request.resource.data) && auditCreate();
+        function assignmentPath(uid) {
+          return /databases/$(database)/documents/academias/$(a)/equipos/$(e)/asignacionesEntrenador/$(uid);
+        }
+        function coachApproved(uid) {
+          let memberData = get(/databases/$(database)/documents/academias/$(a)/miembros/$(uid)).data;
+          let userData = get(/databases/$(database)/documents/usuarios/$(uid)).data;
+          return get(/databases/$(database)/documents/accesos/$(uid)).data.estadoCuenta == 'ACTIVA'
+            && memberData.rol == 'Entrenador' && memberData.estadoRol == 'APROBADO' && memberData.activo == true
+            && userData.rol == 'Entrenador' && userData.get('academiaId', '') in ['', a];
+        }
+        allow update: if signed();
+        match /asignacionesEntrenador/{uid} {
+          allow read, get, list: if signed();
+          // TECH-005 hardening: only an approved academy admin assigns coaches (changePrincipal);
+          // activating requires the target to be an approved, active coach (coachApproved).
+          allow create, update: if admin(a)
+            && (request.resource.data.get('estado', '') != 'ACTIVA' || coachApproved(uid));
+          allow delete: if admin(a);
+          match /historial/{eventId} {
+            allow read, get, list: if signed();
+            allow create: if admin(a);
+          }
+        }
+        match /solicitudesDemo/{j} {
+          function validDemoRequest(data) {
+            return data.keys().hasAll(['jugadorUid','nombreDeportivo','estado','solicitadoPor','solicitadoEn','resueltoPor','resueltoEn'])
+              && data.keys().hasOnly(['jugadorUid','nombreDeportivo','estado','solicitadoPor','solicitadoEn','resueltoPor','resueltoEn'])
+              && data.jugadorUid == j && j.matches('^[A-Za-z0-9_-]{1,128}$')
+              && data.nombreDeportivo is string && data.nombreDeportivo.size() > 0 && data.nombreDeportivo.size() <= 100
+              && data.nombreDeportivo == get(/databases/$(database)/documents/academias/$(a)/directorioJugadoresDemo/$(j)).data.nombreDeportivo
+              && data.solicitadoPor is string && data.solicitadoPor.size() > 0 && data.solicitadoPor.size() <= 128
+              && data.solicitadoEn is timestamp
+              && data.estado in ['SOLICITADA','APROBADA','RECHAZADA'];
+          }
+          allow read: if admin(a) || coach(a,e);
+          allow create: if coach(a,e) && validDemoRequest(request.resource.data)
+            && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)).data.estado == 'ACTIVO'
+            && eligibleDemoPlayer(j)
+            && request.resource.data.estado == 'SOLICITADA'
+            && request.resource.data.solicitadoPor == request.auth.uid && request.resource.data.solicitadoEn == request.time
+            && request.resource.data.resueltoPor == null && request.resource.data.resueltoEn == null;
+          allow update: if admin(a) && validDemoRequest(request.resource.data)
+            && resource.data.estado == 'SOLICITADA'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','resueltoPor','resueltoEn'])
+            && request.resource.data.estado in ['APROBADA','RECHAZADA']
+            && request.resource.data.resueltoPor == request.auth.uid && request.resource.data.resueltoEn == request.time
+            && (request.resource.data.estado == 'RECHAZADA'
+              || (get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)).data.estado == 'ACTIVO'
+                && eligibleDemoPlayer(j)
+                && !exists(/databases/$(database)/documents/academias/$(a)/reservasJugadorDemo/$(j))
+                && getAfter(/databases/$(database)/documents/academias/$(a)/reservasJugadorDemo/$(j)).data.equipoId == e
+                && getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/membresiasEquipo/$(j)).data.estado == 'ACTIVA'));
+        }
+        match /membresiasEquipo/{j} {
+          allow read, get, list: if signed();
+          // TECH-005 hardening: roster membership is written by an admin or the assigned coach
+          // (DemoRecruitmentRepository incorporate/resolve/unlink).
+          allow create, update, delete: if admin(a) || coach(a, e);
+        }
+        function canEditRoster() {
+          return (admin(a) || coach(a,e))
+            && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)).data.estado == 'ACTIVO';
+        }
+        match /fichasPlantel/{m} {
+          allow read, get, list: if signed();
+          allow create, update, delete, write: if signed();
+        }
+        match /dorsalesPlantel/{n} {
+          allow read, get, list: if signed();
+          allow create, update, delete, write: if signed();
+        }
+        match /estadisticas/{id} {
+          allow read, get, list: if signed();
+          allow create, update, delete, write: if signed();
+        }
+        match /partidos/{p} {
+          function currentLineupConfirmed() {
+            let lineup = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)/alineaciones/inicial).data;
+            return lineup.get('confirmada', false) == true
+              && lineup.get('ejecucionId', '') == execution(resource.data)
+              && lineup.get('jugadorIds', null) is list
+              && lineup.jugadorIds.size() >= 1 && lineup.jugadorIds.size() <= 16
+              && lineup.jugadorIds.toSet().size() == lineup.jugadorIds.size();
+          }
+          allow read: if admin(a) || team(a,e);
+          allow create: if admin(a) && auditCreate() && validSchedule(a,e,request.resource.data)
+            && request.resource.data.keys().hasOnly(['academiaId','equipoId','equipoLocalId','equipoLocalNombre','equipoVisitanteId','equipoVisitanteNombre',
+              'condicion','fecha','slotInicio','duracionMinutos','canchaId','ubicacion','estado','fase','periodo','relojBaseMs','relojInicioEn',
+              'creadoPor','creadoEn','editadoPor','editadoEn','ejecucionId','revisionEventos'])
+            && request.resource.data.estado == 'PROGRAMADO' && request.resource.data.fase == 'SIN_INICIAR'
+            && request.resource.data.periodo == 1 && request.resource.data.relojBaseMs == 0
+            && request.resource.data.relojInicioEn == null && execution(request.resource.data) == 'inicial'
+            && request.resource.data.get('revisionEventos',0) == 0
+            && scheduleReserved(a,e,p,request.resource.data);
+          allow update: if admin(a) && auditUpdate() && resource.data.estado == 'PROGRAMADO'
+            && resource.data.get('revisionEventos',0) == 0
+            && resource.data.fase == 'SIN_INICIAR' && execution(resource.data) == execution(request.resource.data)
+            && ((request.resource.data.estado == 'CANCELADO'
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','canceladoEn','editadoPor','editadoEn'])
+                && request.resource.data.canceladoEn == request.time)
+              || (request.resource.data.estado == 'PROGRAMADO' && validSchedule(a,e,request.resource.data)
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['equipoLocalId','equipoLocalNombre','equipoVisitanteId','equipoVisitanteNombre',
+                  'condicion','fecha','slotInicio','duracionMinutos','canchaId','ubicacion','editadoPor','editadoEn'])
+                && scheduleReserved(a,e,p,request.resource.data)));
+          function validRestart() {
+            let beforeId = execution(resource.data);
+            let nextId = execution(request.resource.data);
+            let archive = getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)/ejecuciones/$(beforeId)).data;
+            return nextId is string && nextId.size() >= 16 && nextId.size() <= 80 && nextId != beforeId
+              && !exists(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)/ejecuciones/$(beforeId))
+              && resource.data.estado != 'CANCELADO'
+              && request.resource.data.estado == 'PROGRAMADO' && request.resource.data.fase == 'SIN_INICIAR'
+              && request.resource.data.periodo == 1 && request.resource.data.relojBaseMs == 0
+              && request.resource.data.relojInicioEn == null && !('finalizadoEn' in request.resource.data)
+              && request.resource.data.get('revisionEventos',0) == 0
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','fase','periodo','relojBaseMs','relojInicioEn','finalizadoEn','ejecucionId','revisionEventos','editadoPor','editadoEn'])
+              && archive.ejecucionId == beforeId && archive.siguienteEjecucionId == nextId
+              && archive.archivadoPor == request.auth.uid && archive.archivadoEn == request.time;
+          }
+          allow update: if coach(a,e) && auditUpdate() && validRestart();
+          allow update: if coach(a,e) && auditUpdate() && resource.data.estado != 'CANCELADO'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revisionEventos','editadoPor','editadoEn'])
+            && request.resource.data.revisionEventos == resource.data.get('revisionEventos',0) + 1;
+          allow update: if coach(a,e) && auditUpdate()
+            && execution(request.resource.data) == execution(resource.data)
+            && request.resource.data.get('revisionEventos',0) in [resource.data.get('revisionEventos',0), resource.data.get('revisionEventos',0) + 1]
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado','periodo','fase','relojBaseMs','relojInicioEn','finalizadoEn','revisionEventos','editadoPor','editadoEn'])
+            && request.resource.data.periodo in [1,2]
+            && request.resource.data.relojBaseMs is int && request.resource.data.relojBaseMs >= 0
+            && (request.resource.data.relojInicioEn == null || request.resource.data.relojInicioEn is timestamp)
+            && request.resource.data.fase in ['SIN_INICIAR','PRIMER_TIEMPO','ENTRETIEMPO','SEGUNDO_TIEMPO','EN_CURSO','PAUSADO','FINALIZADO']
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['finalizadoEn'])
+              || (request.resource.data.estado == 'FINALIZADO' && request.resource.data.finalizadoEn == request.time))
+            && ((request.resource.data.estado == resource.data.estado && !(resource.data.estado in ['CANCELADO','FINALIZADO']))
+              || (resource.data.estado == 'PROGRAMADO' && request.resource.data.estado == 'PRIMER_TIEMPO'
+                && currentLineupConfirmed())
+              || (resource.data.estado == 'PRIMER_TIEMPO' && request.resource.data.estado == 'ENTRETIEMPO')
+              || (resource.data.estado == 'ENTRETIEMPO' && request.resource.data.estado == 'SEGUNDO_TIEMPO')
+              || (resource.data.estado == 'SEGUNDO_TIEMPO' && request.resource.data.estado == 'FINALIZADO')
+              || (resource.data.estado == 'EN_VIVO' && resource.data.fase == 'SEGUNDO_TIEMPO'
+                && request.resource.data.estado == 'FINALIZADO' && request.resource.data.fase == 'FINALIZADO'))
+            && (resource.data.estado != 'EN_VIVO'
+              || ((resource.data.fase == request.resource.data.fase && request.resource.data.estado == 'EN_VIVO')
+                || (resource.data.fase == 'SIN_INICIAR' && request.resource.data.fase == 'PRIMER_TIEMPO'
+                  && currentLineupConfirmed())
+                || (resource.data.fase == 'PRIMER_TIEMPO' && request.resource.data.fase == 'ENTRETIEMPO')
+                || (resource.data.fase == 'ENTRETIEMPO' && request.resource.data.fase == 'SEGUNDO_TIEMPO')
+                || (resource.data.fase == 'SEGUNDO_TIEMPO' && request.resource.data.fase == 'FINALIZADO')));
+          match /ejecuciones/{id} {
+            allow read: if admin(a) || team(a,e);
+            allow create: if coach(a,e)
+              && id == execution(get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data)
+              && request.resource.data.ejecucionId == id
+              && request.resource.data.siguienteEjecucionId == execution(getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data)
+              && request.resource.data.siguienteEjecucionId != id
+              && request.resource.data.archivadoPor == request.auth.uid && request.resource.data.archivadoEn == request.time
+              && request.resource.data.diff(get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data).affectedKeys()
+                .hasOnly(['ejecucionId','archivadoPor','archivadoEn','siguienteEjecucionId']);
+          }
+          match /eventos/{id} {
+            allow read: if admin(a) || team(a,e);
+            function clockTransition() {
+              let before = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado;
+              let after = getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado;
+              let beforePhase = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.fase;
+              let afterPhase = getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.fase;
+              let type = request.resource.data.tipo;
+              return request.resource.data.equipoId == ''
+                && ((type == 'Inicio' && before == 'PROGRAMADO' && after == 'PRIMER_TIEMPO')
+                  || (type == 'Fin 1PT' && before == 'PRIMER_TIEMPO' && after == 'ENTRETIEMPO')
+                  || (type == 'Inicio 2PT' && before == 'ENTRETIEMPO' && after == 'SEGUNDO_TIEMPO')
+                  || (type == 'Fin del partido' && before == 'SEGUNDO_TIEMPO' && after == 'FINALIZADO')
+                  || (before == 'EN_VIVO' && ((after == 'EN_VIVO'
+                    && ((type == 'Inicio' && beforePhase == 'SIN_INICIAR' && afterPhase == 'PRIMER_TIEMPO')
+                      || (type == 'Fin 1PT' && beforePhase == 'PRIMER_TIEMPO' && afterPhase == 'ENTRETIEMPO')
+                      || (type == 'Inicio 2PT' && beforePhase == 'ENTRETIEMPO' && afterPhase == 'SEGUNDO_TIEMPO')))
+                    || (type == 'Fin del partido' && beforePhase == 'SEGUNDO_TIEMPO'
+                      && after == 'FINALIZADO' && afterPhase == 'FINALIZADO'))));
+            }
+            function validEvent() {
+              return request.resource.data.keys().hasOnly(['eventoId','tipo','minuto','periodo','equipoId','jugadorId','jugadorNombre','asistenciaId','asistenciaNombre','observaciones','creadoPor','creadoEn','editadoPor','editadoEn','anulado','ejecucionId'])
+                && execution(request.resource.data) == execution(getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data)
+                && request.resource.data.eventoId == id
+                && request.resource.data.tipo in ['Gol','Tarjeta','Falta','Penal','Cambio','Tiro de esquina','Fuera de juego','Saque lateral','Saque de meta','Tarjeta Amarilla','Tarjeta Roja','Sustitución','GOL','TARJETA_AMARILLA','TARJETA_ROJA','SUSTITUCION','Inicio','Fin 1PT','Inicio 2PT','Fin del partido']
+                && request.resource.data.minuto is int && request.resource.data.minuto >= 0 && request.resource.data.minuto <= 180
+                && request.resource.data.periodo in [1,2]
+                && request.resource.data.anulado is bool
+                && request.resource.data.jugadorNombre is string && request.resource.data.jugadorNombre.size() <= 100
+                && request.resource.data.get('asistenciaId','') is string
+                && request.resource.data.get('asistenciaId','').size() <= 128
+                && request.resource.data.get('asistenciaNombre','') is string
+                && request.resource.data.get('asistenciaNombre','').size() <= 100
+                && (request.resource.data.tipo == 'Gol'
+                  || (request.resource.data.get('asistenciaId','') == ''
+                    && request.resource.data.get('asistenciaNombre','') == ''))
+                && request.resource.data.observaciones is string && request.resource.data.observaciones.size() <= 2000
+                && (clockTransition() || (!(request.resource.data.tipo in ['Inicio','Fin 1PT','Inicio 2PT','Fin del partido']) && request.resource.data.equipoId in [
+                  get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.equipoLocalId,
+                  get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.equipoVisitanteId]));
+            }
+            allow create: if coach(a,e) && validEvent() && auditCreate()
+              && request.resource.data.anulado == false
+              && (clockTransition() || getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado in ['PRIMER_TIEMPO','SEGUNDO_TIEMPO']
+                || (getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado == 'EN_VIVO'
+                  && getAfter(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.fase in ['PRIMER_TIEMPO','SEGUNDO_TIEMPO']));
+            allow update: if coach(a,e) && validEvent() && auditUpdate()
+              && execution(request.resource.data) == execution(resource.data)
+              && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado != 'CANCELADO'
+              && request.resource.data.editadoEn > resource.data.editadoEn;
+          }
+          function canPrepare() {
+            let m = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data;
+            return (coach(a,e) || admin(a)) && m.estado == 'PROGRAMADO'
+              && m.fase == 'SIN_INICIAR' && m.relojBaseMs == 0 && m.relojInicioEn == null
+              && m.get('revisionEventos',0) == 0;
+          }
+          match /jugadores/{j} {
+            allow read: if admin(a) || team(a,e);
+            function validPlayer() {
+              let data = request.resource.data;
+              let membership = get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/membresiasEquipo/$(data.membresiaId)).data;
+              return data.keys().hasAll(['jugadorId','jugadorUid','membresiaId','nombre','numero','equipoId','posicion','creadoPor','creadoEn','editadoPor','editadoEn'])
+                && data.keys().hasOnly(['jugadorId','jugadorUid','membresiaId','nombre','numero','equipoId','posicion','creadoPor','creadoEn','editadoPor','editadoEn'])
+                && data.jugadorId == j && data.equipoId == e
+                && membership.estado == 'ACTIVA' && membership.get('jugadorId',data.membresiaId) == j
+                && data.jugadorUid == membership.get('jugadorUid',null)
+                && data.nombre is string && data.nombre.size() > 0 && data.nombre.size() <= 100
+                && data.numero is int && data.numero >= 1 && data.numero <= 99
+                && data.posicion is string && data.posicion.size() > 0 && data.posicion.size() <= 100;
+            }
+            allow create: if canPrepare() && validPlayer() && auditCreate();
+            allow update: if canPrepare() && validPlayer()
+              && (auditUpdate() || (!resource.data.keys().hasAny(['creadoPor','creadoEn']) && auditCreate()))
+              && request.resource.data.jugadorId == resource.data.jugadorId;
+          }
+          match /alineaciones/{id} {
+            allow read: if admin(a) || team(a,e);
+            function validLineup() {
+              let data = request.resource.data;
+              return id == 'inicial'
+                && data.keys().hasAll(['jugadorIds','titulares','suplentes','posiciones','confirmada','ejecucionId','creadoPor','creadoEn','editadoPor','editadoEn'])
+                && data.jugadorIds is list && data.jugadorIds.size() >= 1 && data.jugadorIds.size() <= 16
+                && data.jugadorIds.toSet().size() == data.jugadorIds.size()
+                && data.titulares is list && data.titulares.size() >= 1 && data.titulares.size() <= 11
+                && data.suplentes is list && data.suplentes.size() <= 15
+                && data.titulares.size() + data.suplentes.size() == data.jugadorIds.size()
+                && data.jugadorIds.hasAll(data.suplentes)
+                && data.posiciones is map && data.posiciones.keys().hasAll(data.jugadorIds)
+                && data.posiciones.size() == data.jugadorIds.size()
+                && data.confirmada == true
+                && data.ejecucionId == execution(get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data);
+            }
+            allow create: if canPrepare() && validLineup() && auditCreate()
+              && request.resource.data.keys().hasOnly(['jugadorIds','titulares','suplentes','posiciones','confirmada','ejecucionId','creadoPor','creadoEn','editadoPor','editadoEn']);
+            allow update: if canPrepare() && validLineup() && auditUpdate()
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['jugadorIds','titulares','suplentes','posiciones','confirmada','ejecucionId','editadoPor','editadoEn']);
+          }
+          match /convocatorias/{id} {
+            allow read: if admin(a) || team(a,e);
+            allow create, update, write: if admin(a) || coach(a,e) || team(a,e);
+          }
+          match /resumenesIA/{id} {
+            allow read: if coach(a,e) || (team(a,e) && resource.data.estado == 'PUBLICADO');
+            // US-016: only the assigned coach drafts (from current, finalized events) and approves.
+            allow create: if coach(a,e)
+              && request.resource.data.keys().hasOnly(['estado','textoOriginal','textoAprobado','ejecucionId','revisionEventos',
+                'eventoIdsVigentes','fuentePartidoPath','entradaMinimizada','advertencias','proveedor','modelo','promptVersion',
+                'generadoPor','generadoEn'])
+              && request.resource.data.keys().hasAll(['estado','textoOriginal','textoAprobado','ejecucionId','revisionEventos',
+                'eventoIdsVigentes','fuentePartidoPath','entradaMinimizada','advertencias','proveedor','modelo','promptVersion',
+                'generadoPor','generadoEn'])
+              && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.estado == 'FINALIZADO'
+              && request.resource.data.ejecucionId == execution(get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data)
+              && request.resource.data.revisionEventos == get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)).data.get('revisionEventos',0)
+              && request.resource.data.estado == 'BORRADOR' && request.resource.data.textoAprobado == ''
+              && request.resource.data.textoOriginal is string && request.resource.data.textoOriginal.size() > 0
+              && request.resource.data.textoOriginal.size() <= 8000
+              && request.resource.data.eventoIdsVigentes is list && request.resource.data.eventoIdsVigentes.size() <= 300
+              && request.resource.data.entradaMinimizada is map && request.resource.data.advertencias is list
+              && request.resource.data.fuentePartidoPath == 'academias/' + a + '/equipos/' + e + '/partidos/' + p
+              && request.resource.data.proveedor == 'NVIDIA_BUILD'
+              && request.resource.data.modelo is string && request.resource.data.modelo.size() <= 100
+              && request.resource.data.promptVersion is string && request.resource.data.promptVersion.size() <= 50
+              && request.resource.data.generadoPor == request.auth.uid && request.resource.data.generadoEn == request.time;
+            allow update: if coach(a,e) && resource.data.estado == 'BORRADOR'
+              && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['estado','textoAprobado','aprobadoPor','aprobadoEn','publicadoPor','publicadoEn'])
+              && request.resource.data.estado == 'PUBLICADO'
+              && request.resource.data.textoAprobado is string && request.resource.data.textoAprobado.size() > 0
+              && request.resource.data.textoAprobado.size() <= 8000
+              && request.resource.data.aprobadoPor == request.auth.uid && request.resource.data.aprobadoEn == request.time
+              && request.resource.data.publicadoPor == request.auth.uid && request.resource.data.publicadoEn == request.time;
+            match /evaluaciones/{uid} {
+              allow read: if coach(a,e);
+              allow create: if coach(a,e) && owner(uid)
+                && get(/databases/$(database)/documents/academias/$(a)/equipos/$(e)/partidos/$(p)/resumenesIA/$(id)).data.estado == 'PUBLICADO'
+                && request.resource.data.keys().hasOnly(['utilidad','omisiones','errores','informacionInventada','creadoPor','creadoEn','editadoPor','editadoEn'])
+                && request.resource.data.utilidad is int && request.resource.data.utilidad >= 1 && request.resource.data.utilidad <= 5
+                && request.resource.data.omisiones is string && request.resource.data.omisiones.size() <= 2000
+                && request.resource.data.errores is string && request.resource.data.errores.size() <= 2000
+                && request.resource.data.informacionInventada is string && request.resource.data.informacionInventada.size() <= 2000
+                && auditCreate();
+            }
+          }
+        }
+      }
+    }
+    match /avisosPruebas/{id} {
+      allow read: if signed() && resource.data.estado == 'PUBLICADO'
+        && resource.data.veracidadAceptada == true && resource.data.venceEn > request.time;
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

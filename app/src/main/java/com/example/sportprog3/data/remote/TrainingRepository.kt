@@ -44,6 +44,10 @@ object TrainingRepository {
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val firestore by lazy { FirebaseFirestore.getInstance() }
 
+    /** Single team-management policy shared by training sessions and attendance. */
+    fun canManageRole(role: String): Boolean =
+        role.equals("Entrenador", ignoreCase = true) || role.equals("Administrador", ignoreCase = true)
+
     fun observeDirectory(onChanged: (TrainingDirectoryState) -> Unit): () -> Unit {
         val uid = auth.currentUser?.uid
         if (uid == null) {
@@ -84,13 +88,15 @@ object TrainingRepository {
                 }
 
                 val academyId = user.getString("academiaId").orEmpty().trim()
-                val role = user.getString("rol").orEmpty()
+                val role = user.getString("rol").orEmpty().trim()
+                val canManage = canManageRole(role)
+
                 if (academyId.isBlank()) {
                     clearAcademyListeners()
                     state = state.copy(
                         academyId = "",
                         academyName = "",
-                        canManage = role in setOf("Entrenador", "Administrador"),
+                        canManage = canManage,
                         teams = emptyList(),
                         sessions = emptyList(),
                         library = emptyList()
@@ -98,8 +104,9 @@ object TrainingRepository {
                     emit("Tu usuario todavía no está asociado a una academia.", false)
                     return@addSnapshotListener
                 }
+
                 if (academyId == state.academyId && sessionsListener != null) {
-                    state = state.copy(canManage = role in setOf("Entrenador", "Administrador"))
+                    state = state.copy(canManage = canManage)
                     emit(error = null, loading = false)
                     return@addSnapshotListener
                 }
@@ -108,7 +115,7 @@ object TrainingRepository {
                 state = TrainingDirectoryState(
                     academyId = academyId,
                     academyName = "Academia $academyId",
-                    canManage = role in setOf("Entrenador", "Administrador"),
+                    canManage = canManage,
                     loading = true
                 )
                 emit(error = null, loading = true)
